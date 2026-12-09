@@ -10,8 +10,8 @@
  * whole crowd is three draw calls.
  *
  * Everyone stands on the real ground (groundHeightAt). The world builder makes
- * the Bystanders *before* the job's terrain exists, so the people are only
- * built on the first update(), when the new terrain is in place.
+ * the Bystanders *before* the job's terrain exists, so the people are built
+ * later: by prepare() once the terrain is in place (or the first update()).
  */
 
 import * as THREE from 'three';
@@ -62,6 +62,16 @@ export class Bystanders {
   }
 
   private built = false;
+  /**
+   * Own random numbers for the flash timing (not Math.random: that would
+   * change every random number drawn after it, so the scenery of the next
+   * job built would depend on how many frames ran)
+   */
+  private flashSeed = 0x9e3779b9;
+  private flashRand(): number {
+    this.flashSeed = (Math.imul(this.flashSeed, 1664525) + 1013904223) >>> 0;
+    return this.flashSeed / 4294967296;
+  }
 
   /** Build the people, tripods and platform (on the first update; see the header) */
   private build(): void {
@@ -180,6 +190,14 @@ export class Bystanders {
     this.cheerUntil = this.time + seconds;
   }
 
+  /**
+   * Build the people now (otherwise it happens on the first update). The
+   * world builder calls this so they exist before the shaders are warmed
+   * up: built during play, their first frame had to compile shaders on the
+   * spot (a hitch just as the job starts).
+   */
+  prepare(): void { if (!this.built) this.build(); }
+
   /** @param consistFrom / consistTo - track distances the consist covers */
   update(dt: number, consistFrom: number, consistTo: number): void {
     if (!this.built) this.build();
@@ -199,7 +217,7 @@ export class Bystanders {
     this.cameras.forEach((c, i) => {
       const near = consistTo > c.dist - 40 && consistFrom < c.dist + 10;
       c.timer -= dt;
-      if (near && c.timer <= 0) { c.timer = 0.7 + Math.random() * 1.6; c.flash = 0.07; }
+      if (near && c.timer <= 0) { c.timer = 0.7 + this.flashRand() * 1.6; c.flash = 0.07; }
       c.flash = Math.max(0, c.flash - dt);
       this.flashes.setMatrixAt(i, this._m.compose(c.pos, this._q.identity(), this._s.setScalar(c.flash > 0 ? 1 : 0.0001)));
     });
