@@ -13,9 +13,14 @@
  *
  * Game.applyQuality() turns these numbers into actual renderer settings.
  * Use the FPS counter (` key) to see the difference.
+ *
+ * Until the player picks one with G, the game picks for them: a starting
+ * guess from the device, then one step down at a time if play is slow
+ * (see autoQuality.ts).
  */
 
 import { loadJSON, saveJSON } from './storage';
+import { guessQuality, browserDeviceInfo } from './autoQuality';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 
@@ -42,15 +47,32 @@ export const QUALITY_PRESETS: Record<QualityLevel, QualitySettings> = {
 
 const ORDER: QualityLevel[] = ['high', 'medium', 'low'];
 const KEY = 'quality';
+/** Set once the player picks a preset with G: automatic changes stop for good */
+const MANUAL_KEY = 'quality-manual';
 
+/**
+ * The saved preset; for a first-time player, a guess from the device
+ * (phones and small machines start on Medium: see autoQuality.ts)
+ */
 export function loadQuality(): QualityLevel {
-  const saved = loadJSON<string>(KEY, 'high');
-  return (ORDER as string[]).includes(saved) ? (saved as QualityLevel) : 'high';
+  const saved = loadJSON<string>(KEY, '');
+  return (ORDER as string[]).includes(saved) ? (saved as QualityLevel) : guessQuality(browserDeviceInfo());
 }
 
 /** Next level in the cycle (high → medium → low → high), saved for next time */
 export function cycleQuality(current: QualityLevel): QualityLevel {
   const next = ORDER[(ORDER.indexOf(current) + 1) % ORDER.length];
   saveJSON(KEY, next);
+  saveJSON(MANUAL_KEY, true); // the player's own choice from now on
   return next;
+}
+
+/** True once the player has chosen a preset themselves (G) */
+export function isQualityManual(): boolean {
+  return loadJSON<boolean>(MANUAL_KEY, false);
+}
+
+/** Save a preset the game picked by itself (the player can still change it) */
+export function saveAutoQuality(level: QualityLevel): void {
+  saveJSON(KEY, level);
 }

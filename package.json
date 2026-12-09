@@ -10,6 +10,7 @@
     "test": "vitest run",
     "visual": "node scripts/visual-check.mjs",
     "playtest": "node scripts/playtest.mjs",
+    "perf": "node scripts/perf.mjs",
     "playtest:gate": "node scripts/playtest.mjs --jobs 0,1,2,3,4,5,6 --speed 8 --limit 1800 --gate"
   },
   "devDependencies": {
