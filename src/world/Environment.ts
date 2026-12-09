@@ -10,8 +10,20 @@ import { applyWindSway } from './Atmos';
 import * as THREE from 'three';
 import { SEASON_LOOK, type Season } from './Seasons';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { RailTrack } from '../rail/RailTrack';
 import { createBallastGeometry, createBallastMaterial } from './trackBed';
+import { Terrain, worldGround, FORMATION_LEFT, FORMATION_RIGHT, FORMATION_SLOPE, FORMATION_TOP } from './Terrain';
+import { Lineside } from './Lineside';
+import { buildRidgelines } from './Ridgelines';
+import { QUALITY_PRESETS, loadQuality } from '../core/quality';
+
+/**
+ * The strip on the track's left (m from the centre line) that trees keep out
+ * of, so they don't stand between the chase camera (16-18 m out) and the cars
+ */
+const CHASE_VIEW_NEAR = 4.5;
+const CHASE_VIEW_FAR = 21;
 
 export interface EnvironmentOptions {
   /**
@@ -80,13 +92,13 @@ export class Environment {
     this.buildOccupancyGrid();
     this.addTerrain();
     this.addTracksideGroundCover();
+    this.addShoulderGrass();
     this.addInstancedTrees();
     this.addInstancedBushes();
     this.addInstancedRocks();
     this.addInstancedGrass();
     this.addTelegraphPoles();
     this.addTrackSideDetails();
-    this.addDistantMountains();
     // (stars now come from the SkyDome shader, which fades them in only at night)
     if (options.season && options.season !== 'summer' && !(options.snow && options.snow > 0.3)) {
       this.applySeason(options.season);
@@ -108,6 +120,9 @@ export class Environment {
     // Hundreds of one-off poles, signs, hills and mountains never move:
     // merge them into one mesh per material (instanced trees etc. are skipped)
     bakeStatic(this.group, { vertexMaterial: createVertexPbrMaterial() });
+    // Added after the merge: they already are one draw call each
+    this.addLineside();
+    this.addDistantMountains();
   }
 
   /** Deciduous canopies (recoloured per tree for the season) */
@@ -197,6 +212,19 @@ export class Environment {
     return t[lo].x + (t[hi].x - t[lo].x) * k;
   }
 
+  /**
+   * Is (x, z) in the chase camera's line of sight? The chase view (camera 1)
+   * stands ~16 m out on the track's LEFT and looks across at the cars, so a
+   * tree in that strip stands right in front of the lens (a big dark blob in
+   * the forest). Trees skip it; low things (grass, rocks) don't need to.
+   */
+  private inChaseView(x: number, z: number): boolean {
+    // Which way is the track's right in world x? (+1: right is +x)
+    const right = this.track ? Math.sign(this.track.getTrackPoint(1).right.x) || 1 : 1;
+    const lat = (x - this.trackCenterX(z)) * right; // + = right of the track
+    return lat < -CHASE_VIEW_NEAR && lat > -CHASE_VIEW_FAR;
+  }
+
   /** Is (x, z) inside the side that must stay clear (e.g. the ocean)? */
   private isInClearZone(x: number, z: number): boolean {
     const clear = this.options.clearSide;
@@ -262,57 +290,118 @@ export class Environment {
   private rand(min: number, max: number) { return min + Math.random() * (max - min); }
 
   // ---- TERRAIN ----
+  /** The shaped ground (hills, ditches, cuttings, access road): see world/Terrain.ts */
+  private terrain!: Terrain;
+
+  /** Ground height under a point (use instead of the old flat -0.6) */
+  private gy(x: number, z: number): number {
+    return this.terrain.heightAt(x, z);
+  }
+
+  /** 1 = full scenery detail, lower on the Low graphics preset */
+  private get detail(): number {
+    return QUALITY_PRESETS[loadQuality()].sceneryDetail;
+  }
+
   private addTerrain(): void {
-    const dirtMat = new THREE.MeshStandardMaterial({ color: 0x6b5a40, roughness: 1 });
-    for (let i = 0; i < 60 * this.lengthScale; i++) {
-      const z = this.rand(-10, this.zEnd);
-      const tx = this.trackCenterX(z);
-      const s = Math.random() > 0.5 ? 1 : -1;
-      const x = tx + s * this.rand(6, 15);
-      if (this.isOnTrack(x, z)) continue;
-      const p = new THREE.Mesh(new THREE.CircleGeometry(this.rand(1, 3), 6), dirtMat);
-      p.rotation.x = -Math.PI / 2; p.position.set(x, -0.58, z); this.group.add(p);
-    }
-    // Hills
-    const hillMat = new THREE.MeshStandardMaterial({ color: 0x3a6a30, roughness: 0.9 });
-    for (let i = 0; i < 30 * this.lengthScale; i++) {
-      const z = this.rand(-10, this.zEnd);
-      const tx = this.trackCenterX(z);
-      const s = Math.random() > 0.5 ? 1 : -1;
-      const r = this.rand(3, 6);
-      const x = tx + s * this.rand(25 + r, 60);
-      // Check that the ENTIRE hill (center + radius) is clear of both tracks
-      if (this.isOnTrack(x, z) || this.isOnTrack(x + r, z) || this.isOnTrack(x - r, z)
-        || this.isOnTrack(x, z + r) || this.isOnTrack(x, z - r)) continue;
-      const h = this.rand(0.5, 1.8);
-      const hill = new THREE.Mesh(new THREE.SphereGeometry(r, 6, 4, 0, Math.PI * 2, 0, Math.PI / 2), hillMat);
-      hill.scale.y = h / r; hill.position.set(x, -0.6, z); this.group.add(hill);
-    }
+    const t = this.centerLookup;
+    const zStart = t.length ? t[0].z : -10;
+    const right = this.track ? this.track.getTrackPoint(1).right.x : 1;
+    this.terrain = new Terrain((z) => this.trackCenterX(z), zStart, this.zEnd - 20, right, worldGround.region, {
+      clearSide: this.options.clearSide,
+      blocked: this.options.blocked,
+      snow: this.options.snow,
+      mountains: this.options.mountains,
+      detail: this.detail,
+    });
+    // Swap it into the game's ground mesh (keeps its texture, tint and cloud shadows)
+    this.terrain.install();
   }
 
   // ---- TRACKSIDE (uses actual spline) ----
+  /**
+   * The formation: one raised, gravelled shoulder under both tracks, with
+   * sloping sides that run down into the ditches. Instanced (1 draw call).
+   * Left out where something else is built (crossings, bridges, tunnels, the platform).
+   */
   private addTracksideGroundCover(): void {
-    const trackLen = this.track ? this.track.totalLength : 360;
-    // Continuous gravel walkways either side of the track (pieces overlap, no gaps)
-    const gravelMat = createBallastMaterial(0x9a958c);
-    const ballastGeo = createBallastGeometry(1.4, 1.8, 0.1, 2.7);
-
-    // Instanced gravel shoulders
-    const count = Math.floor(trackLen / 2.5) * 2;
-    const inst = new THREE.InstancedMesh(ballastGeo, gravelMat, count);
-    const mat4 = new THREE.Matrix4();
+    if (!this.track) return;
+    const trackLen = this.track.totalLength;
+    const piece = 5;
+    const width = FORMATION_LEFT + FORMATION_RIGHT;
+    // 0.65 m deep: its sloping sides reach right down into the ditches
+    const geo = createBallastGeometry(width, width + FORMATION_SLOPE * 2, 0.65, piece + 0.3);
+    // Dirtier, browner stone than the clean ballast under the ties
+    const mat = createBallastMaterial(0x8e8678);
+    const count = Math.ceil(trackLen / piece);
+    const inst = new THREE.InstancedMesh(geo, mat, count);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const one = new THREE.Vector3(1, 1, 1);
+    const p = new THREE.Vector3();
     let idx = 0;
-    for (let d = 0; d < trackLen - 2; d += 2.5) {
-      for (const side of [-1, 1]) {
-        const pt = this.getTrackSidePoint(d, side * 2.8);
-        mat4.makeRotationY(pt.angle);
-        mat4.setPosition(pt.x, pt.y + 0.08, pt.z); // prism top sits just above the grass
-        inst.setMatrixAt(idx++, mat4);
-      }
+    for (let d = piece / 2; d < trackLen; d += piece) {
+      const tp = this.track.getTrackPoint(d);
+      if (this.options.blocked?.(tp.position.x, tp.position.z)) continue;
+      // centred between the left edge and the right edge (past the freight track)
+      p.copy(tp.position).addScaledVector(tp.right, (FORMATION_RIGHT - FORMATION_LEFT) / 2);
+      p.y = FORMATION_TOP;
+      q.setFromAxisAngle(up, Math.atan2(tp.forward.x, tp.forward.z));
+      inst.setMatrixAt(idx++, m.compose(p, q, one));
     }
     inst.count = idx;
     inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
     inst.receiveShadow = true;
+    this.group.add(inst);
+  }
+
+  /**
+   * Long, pale grass where the formation meets the ground: real lineside grass
+   * grows tall here because nobody mows it. One instanced draw.
+   */
+  private addShoulderGrass(): void {
+    if (!this.track) return;
+    const len = this.track.totalLength;
+    // A tuft: three thin blades leaning out from one root (merged into one shape)
+    const blades: THREE.BufferGeometry[] = [];
+    for (let b = 0; b < 3; b++) {
+      const blade = new THREE.ConeGeometry(0.05, 0.7, 3).translate(0, 0.33, 0);
+      blade.rotateZ(0.28).rotateY((b / 3) * Math.PI * 2 + 0.4);
+      blades.push(blade);
+    }
+    const geo = mergeGeometries(blades, false)!;
+    for (const b of blades) b.dispose();
+    const mat = new THREE.MeshStandardMaterial({ color: 0x7c8a42, roughness: 1 });
+    mat.userData.sway = true;
+    const spacing = 0.75 / Math.max(0.4, this.detail);
+    const list: THREE.Matrix4[] = [];
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const s = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    for (let d = 0; d < len; d += spacing) {
+      const tp = this.track.getTrackPoint(d);
+      for (const side of [-1, 1]) {
+        const edge = side < 0 ? FORMATION_LEFT : FORMATION_RIGHT;
+        const lateral = side * (edge + 0.9 + Math.random() * 1.1);
+        p.copy(tp.position).addScaledVector(tp.right, lateral);
+        if (this.isInClearZone(p.x, p.z) || this.options.blocked?.(p.x, p.z)) continue;
+        p.y = this.gy(p.x, p.z) - 0.05;
+        e.set((Math.random() - 0.5) * 0.5, Math.random() * Math.PI, (Math.random() - 0.5) * 0.5);
+        q.setFromEuler(e);
+        const h = 0.6 + Math.random() * 0.8;
+        s.set(0.7 + Math.random() * 0.6, h, 0.7 + Math.random() * 0.6);
+        list.push(m.compose(p, q, s).clone());
+      }
+    }
+    if (!list.length) return;
+    const inst = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((mx, i) => inst.setMatrixAt(i, mx));
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
     this.group.add(inst);
   }
 
@@ -334,7 +423,10 @@ export class Environment {
       const s = Math.random() > 0.5 ? 1 : -1;
       const x = tx + s * this.rand(5, 50);
       if (this.isOnTrack(x, z)) continue;
-      positions.push({ x, z, scale: 0.5 + Math.random() * 0.8, rot: Math.random() * Math.PI * 2 });
+      const scale = 0.5 + Math.random() * 0.8, rot = Math.random() * Math.PI * 2;
+      // (decided after the random numbers above, so every other tree stays where it was)
+      if (this.inChaseView(x, z)) continue;
+      positions.push({ x, z, scale, rot });
     }
 
     // Canopy instances (3 layers per tree, but we'll do 1 instance per tree for perf)
@@ -348,14 +440,15 @@ export class Environment {
     for (let i = 0; i < positions.length; i++) {
       const t = positions[i];
       // Trunk
-      p.set(t.x, -0.6 + t.scale * 0.75, t.z);
+      const gy = this.gy(t.x, t.z);
+      p.set(t.x, gy + t.scale * 0.75, t.z);
       q.setFromEuler(new THREE.Euler(0, t.rot, 0));
       s.set(t.scale, t.scale, t.scale);
       m.compose(p, q, s);
       trunkInst.setMatrixAt(i, m);
 
       // Canopy
-      p.set(t.x, -0.6 + t.scale * 2.2, t.z);
+      p.set(t.x, gy + t.scale * 2.2, t.z);
       s.set(t.scale * 0.9, t.scale * 1.3, t.scale * 0.9);
       m.compose(p, q, s);
       canopyInst.setMatrixAt(i, m);
@@ -377,20 +470,23 @@ export class Environment {
       const si = Math.random() > 0.5 ? 1 : -1;
       const x = tx + si * this.rand(6, 45);
       if (this.isOnTrack(x, z)) continue;
-      decPositions.push({ x, z, scale: 0.8 + Math.random() * 0.7, rot: Math.random() * Math.PI * 2 });
+      const scale = 0.8 + Math.random() * 0.7, rot = Math.random() * Math.PI * 2;
+      if (this.inChaseView(x, z)) continue;
+      decPositions.push({ x, z, scale, rot });
     }
 
     const decInst = new THREE.InstancedMesh(decGeo, decMat, decPositions.length);
     const decTrunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, decPositions.length);
     for (let i = 0; i < decPositions.length; i++) {
       const t = decPositions[i];
-      p.set(t.x, -0.6 + t.scale * 0.75, t.z);
+      const gy = this.gy(t.x, t.z);
+      p.set(t.x, gy + t.scale * 0.75, t.z);
       q.setFromEuler(new THREE.Euler(0, t.rot, 0));
       s.set(t.scale, t.scale * 1.2, t.scale);
       m.compose(p, q, s);
       decTrunkInst.setMatrixAt(i, m);
 
-      p.set(t.x, -0.6 + t.scale * 2.5, t.z);
+      p.set(t.x, gy + t.scale * 2.5, t.z);
       const cs = SEASON_LOOK[this.options.season ?? 'summer'].canopyScale;
       s.set(t.scale * 1.2 * cs, t.scale * 0.9 * cs, t.scale * 1.2 * cs);
       m.compose(p, q, s);
@@ -420,7 +516,7 @@ export class Environment {
       if (this.isOnTrack(x, z)) continue;
       const sc = 0.5 + Math.random() * 0.8;
       m.makeScale(sc, sc * 0.6, sc);
-      m.setPosition(x, -0.6 + sc * 0.15, z);
+      m.setPosition(x, this.gy(x, z) + sc * 0.15, z);
       positions.push(m.clone());
     }
 
@@ -447,7 +543,7 @@ export class Environment {
       if (this.isOnTrack(x, z)) continue;
       const sc = 0.3 + Math.random() * 0.8;
       q.setFromEuler(new THREE.Euler(Math.random(), Math.random(), Math.random()));
-      m.compose(new THREE.Vector3(x, -0.6 + sc * 0.15, z), q, new THREE.Vector3(sc, sc * 0.5, sc));
+      m.compose(new THREE.Vector3(x, this.gy(x, z) + sc * 0.15, z), q, new THREE.Vector3(sc, sc * 0.5, sc));
       positions.push(m.clone());
     }
 
@@ -472,7 +568,7 @@ export class Environment {
       if (this.isOnTrack(x, z)) continue;
       const sy = 0.5 + Math.random() * 2;
       m.makeScale(0.5 + Math.random(), sy, 0.5 + Math.random());
-      m.setPosition(x, -0.45, z);
+      m.setPosition(x, this.gy(x, z) + 0.15, z);
       positions.push(m.clone());
     }
 
@@ -492,7 +588,7 @@ export class Environment {
         const tx = this.trackCenterX(z);
         const x = tx + (Math.random() - 0.5) * 40;
         if (this.isOnTrack(x, z)) continue;
-        m.makeTranslation(x, -0.5 + Math.random() * 0.1, z);
+        m.makeTranslation(x, this.gy(x, z) + 0.1 + Math.random() * 0.1, z);
         fpos.push(m.clone());
       }
       if (fpos.length > 0) {
@@ -513,27 +609,28 @@ export class Environment {
   private placeLineside(g: THREE.Object3D, dist: number, lateral: number): boolean {
     const p = this.getTrackSidePoint(dist, lateral);
     if (this.options.blocked?.(p.x, p.z) || this.isInClearZone(p.x, p.z)) return false;
-    g.position.set(p.x, -0.6, p.z);
+    // On the gravel shoulder (formation) or on the ground beyond it
+    const onFormation = lateral > -FORMATION_LEFT && lateral < FORMATION_RIGHT;
+    g.position.set(p.x, onFormation ? FORMATION_TOP : this.gy(p.x, p.z), p.z);
     g.rotation.y = p.angle;
     this.group.add(g);
     return true;
   }
 
   // ---- TELEGRAPH POLES ----
-  private addTelegraphPoles(): void {
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x4a3520, roughness: 0.85 });
-    const insMat = new THREE.MeshStandardMaterial({ color: 0xcccccc });
-    const len = this.track ? this.track.totalLength : 350;
+  // (Built by addLineside() after the static merge: they are instanced.)
+  private addTelegraphPoles(): void {}
 
-    for (let d = 0; d < len; d += 20) {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.09, 7, 6), poleMat)).position.y = 3.5;
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(2, 0.05, 0.05), poleMat)).position.y = 6.5;
-      for (const ix of [-0.7, -0.3, 0, 0.3, 0.7]) {
-        g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.1, 4), insMat)).position.set(ix, 6.6, 0);
-      }
-      this.placeLineside(g, d, 9.5); // well clear of the adjacent track
-    }
+  /** Telegraph poles with sagging wires, and fences: see world/Lineside.ts (3 draw calls) */
+  private addLineside(): void {
+    if (!this.track) return;
+    const lineside = new Lineside(this.track, {
+      ground: (x, z) => this.gy(x, z),
+      skip: (x, z) => this.isInClearZone(x, z) || !!this.options.blocked?.(x, z),
+      clearSide: this.options.clearSide?.side,
+      random: Math.random,
+    });
+    this.group.add(lineside.group);
   }
 
   // ---- TRACKSIDE DETAILS ----
@@ -566,30 +663,26 @@ export class Environment {
 
 
   // ---- MOUNTAINS ----
+  /**
+   * Layered ridgelines with atmospheric fade, snowcaps and tree lines
+   * (see world/Ridgelines.ts). All ranges are one mesh: one draw call.
+   */
   private addDistantMountains(): void {
     const scale = this.options.mountains ?? 1;
     if (scale <= 0) return; // flat country: an open horizon
-    const layers = [
-      { color: 0x1a3018, dist: 80, height: 20, count: 6 },
-      { color: 0x3a5838, dist: 130, height: 30, count: 5 },
-      { color: 0x586868, dist: 180, height: 38, count: 6 },
-      { color: 0x7888a0, dist: 240, height: 45, count: 5 },
-      { color: 0x98a8b8, dist: 310, height: 55, count: 4 },
-    ];
-    for (const layer of layers) {
-      const mat = new THREE.MeshStandardMaterial({ color: layer.color, fog: true });
-      for (let i = 0; i < layer.count; i++) {
-        const side = i % 2 === 0 ? -1 : 1;
-        // No mountains on the clear side (open ocean horizon on the coast job)
-        if (this.options.clearSide && side === this.options.clearSide.side) continue;
-        const w = this.rand(35, 70), h = layer.height * scale * (0.5 + Math.random() * 0.5);
-        const mt = new THREE.Mesh(new THREE.ConeGeometry(w, h, 5 + Math.floor(Math.random() * 3)), mat);
-        const z = (i / layer.count) * (this.zEnd + 60) - 30;
-        mt.position.set(this.trackCenterX(z) + side * layer.dist + this.rand(-20, 50), h / 2 - 8, z);
-        mt.rotation.y = Math.random() * Math.PI;
-        this.group.add(mt);
-      }
-    }
+    const t = this.centerLookup;
+    const ridges = buildRidgelines({
+      centre: (z) => this.trackCenterX(z),
+      zStart: t.length ? t[0].z : -10,
+      zEnd: this.zEnd,
+      rightSign: this.track ? Math.sign(this.track.getTrackPoint(1).right.x) || 1 : 1,
+      region: worldGround.region,
+      scale,
+      clearSide: this.options.clearSide?.side,
+      snow: this.options.snow ?? 0,
+      seed: this.terrain.seed,
+    });
+    if (ridges) this.group.add(ridges);
   }
 
   // ---- STARS ----

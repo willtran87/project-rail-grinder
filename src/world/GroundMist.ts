@@ -19,7 +19,8 @@ const LAYERS = [
 const SIZE = 320; // metres across each layer
 
 /** Density (0..1) for each time of day, by DayNightCycle.currentName */
-const DENSITY: Record<string, number> = { DAWN: 0.55, DAY: 0.12, DUSK: 0.35, NIGHT: 0.3 };
+// Clear by day (just a whisper of haze), thick at dawn, soft at dusk and night
+const DENSITY: Record<string, number> = { DAWN: 0.55, DAY: 0.06, DUSK: 0.3, NIGHT: 0.26 };
 
 /** Soft cloudy noise with transparent holes, drawn once on a canvas */
 function createMistTexture(): THREE.CanvasTexture {

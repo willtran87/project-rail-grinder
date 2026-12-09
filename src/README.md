@@ -4,8 +4,25 @@
 
 ```
 src/
-├── main.ts                  # Entry point — title screen → Game
-├── Game.ts                  # Main game class — orchestrates all systems
+├── main.ts                  # Entry point — save upgrade, title screen (+ TitleMenu) → Game
+├── version.ts               # Version number (from package.json via vite.config.ts) + "What's new" text
+├── Game.ts                  # Main game class — builds the systems, runs the frame loop (orchestrator)
+├── session/                 # The work of a job, split out of Game.ts (each gets the Game)
+│   ├── WorldBuilder.ts      # Builds/disposes the per-job world; sky, weather looks, tunnels each frame
+│   ├── JobSession.ts        # Per-job state: sections, passes, stars, slow orders, combo, bonuses, job setup
+│   ├── EventDirector.ts     # Job events: crews, broken rail, fires, faults, stones, emergencies, photos
+│   ├── GrindingController.ts # Driving, stone controls, removing metal, passes, profile displays
+│   ├── HudController.ts     # HUD readouts, event pill, cards, coach, captions, hints, loading tip, prompt bar, HUD layers
+│   ├── hudLayers.ts         # Which HUD readouts a player sees, staged with the lessons (first job: speed, profile, NEXT)
+│   ├── NextMarker.ts        # The floating NEXT flag in the world (one sprite) at the next section's start
+│   ├── starReasons.ts       # Why the results lost stars ("−1★: train delayed at 4:12") + one tip
+│   ├── JobResults.ts        # Inspection pass, vista, results screen, pay and career bookkeeping
+│   ├── Moments.ts           # The "more fun" layer (game.moments): runs the four below + map planning
+│   ├── BlockChimes.ts       # A bell + spark flare for each 5 m block that reaches target (climbs the scale)
+│   ├── Groove.ts            # "In the groove" after ~5 s on target: gold sparks, music layer, closer camera
+│   ├── SetPieceDirector.ts  # Plays each route's hand-made set pieces (radio line, time of day, 3★ bonus)
+│   ├── Celebrations.ts      # Section done: slow-order sign pulled, crews wave, freight toots past
+│   └── GhostReplay.ts       # "Watch best run": the saved ghost replayed with the director camera
 ├── core/
 │   ├── Engine.ts            # Three.js renderer, scene, camera, pixel-art pipeline
 │   ├── InputManager.ts      # Keyboard and mouse state tracking
@@ -13,7 +30,9 @@ src/
 │   ├── CameraController.ts  # Camera views (1-6, 6 = director cuts), shake, punch, inspection + vista
 │   ├── settings.ts          # Player settings (volumes, accessibility, grind mode, keymap…) + change events
 │   ├── keymap.ts            # Rebindable keys: physical key → action lookup, presets
-│   ├── storage.ts           # Safe localStorage wrapper (never throws) + save export/import
+│   ├── storage.ts           # Safe localStorage wrapper (never throws) + save export/import + save version
+│   ├── migrate.ts           # SAVE_VERSION and the steps that upgrade old saves (pure, tested)
+│   ├── startup.ts           # Imported first by main.ts: upgrades the save before anything reads it
 │   ├── quality.ts           # Graphics quality presets (key G)
 │   ├── bakeStatic.ts        # Merges a model's fixed parts into one mesh per material
 │   ├── performance.test.ts  # Tests for the merging, batched rails and track lookup
@@ -35,6 +54,12 @@ src/
 │   ├── ops.ts               # Customers, mid-job stone grades, mirror finish, machine faults, hazard numbers
 │   ├── coach.ts             # Live coaching tips that retire once learned
 │   ├── loop.ts              # Seasonal events, route mastery, route codes, bounties, badges, weekly ladder, custom paint
+│   ├── goals.ts             # Three optional goals per contract (pre-job report → results bonus)
+│   ├── grand.ts             # The ending: the Grand Contract (3 hand-made shifts) + Marge's sign-off
+│   ├── flow.ts              # "In the groove" timing: 5 s on target to enter, short grace to leave
+│   ├── blockStreak.ts       # Block chime chain: strength 0.5..1.5, one bell per frame, gap between bells
+│   ├── planning.ts          # Map planning: chosen NEXT target, section ETA vs the train, celebration freight rate
+│   ├── setPieces.ts         # DATA: 2-3 hand-made set pieces per built-in route, and where they go
 │   └── *.test.ts            # Tests for the above (npm test)
 ├── rail/
 │   ├── RailProfile.ts       # 2D cross-section curve — the core data model
@@ -62,43 +87,88 @@ src/
 │   ├── LinesideFire.ts      # Grass fire + water-car spray
 │   ├── TrackCrews.ts        # Work crews (speed limit) and broken rail (stop + weld)
 │   ├── Atmos.ts             # Puddles, drips, town lights, aircraft, tumbleweeds, frost, wind sway
-│   ├── Structures.ts        # Truss / girder bridges over rivers, tunnels (dim light, echo, no rain)
+│   ├── Structures.ts        # Truss / girder bridges over rivers, tunnels (a hill in the ground's own material, stone arch portals, trees; dim light, echo, no rain)
 │   ├── TrackDetail.ts       # Tie plates, clips, weld collars around the consist (2 instanced draws)
 │   ├── Bystanders.ts        # Railfans, a station platform, waving kids (3 draws)
 │   ├── Hazards.ts           # Switches (lift the stones) and the quiet zone
 │   ├── DamageOverlay.ts     # Key B: scanned damage painted on the track
 │   └── ProceduralTextures.ts # Canvas-based textures for train bodies and ground
 ├── effects/
-│   ├── GrindEffects.ts      # Sparks + dust + work lights + contact glow, per frame
+│   ├── GrindEffects.ts      # Sparks from all 64 stones (4 cars × 16), contact patches, glow pools, work lights, dust/spray; celebrateBlock (bloom pulse), setFlow (gold sparks)
+│   ├── SparkSystem.ts       # Spark streaks + glowing heads from ONE buffer (1600 max; first 64 slots = stone contact patches)
+│   ├── GlowPool.ts          # Warm spark-light pool on the ballast under each grinding car (1 InstancedMesh, no real lights)
 │   ├── DustSystem.ts        # Billowing grinding-dust puffs (custom point shader)
-│   ├── SparkSystem.ts       # Grinding sparks drawn as glowing streaks (800 max)
 │   ├── GrindSpray.ts        # Ballast chips + water mist under the stones (2 point clouds)
 │   └── GrindContact.ts      # Glowing contact point and ground trail
 ├── audio/
-│   ├── AudioManager.ts      # Web Audio API — grinding, diesel, clicks, alarms
+│   ├── AudioManager.ts      # Web Audio API — grinding, diesel, clicks, alarms; the mix bus (compressor + limiter), tunnel echo
 │   ├── glide.ts             # Smooth, rate-limited sound parameter changes (no audio-engine flooding)
-│   ├── Music.ts             # Procedural adaptive score (pad, pulse, ticks, arpeggio, sting)
-│   └── Ambience.ts          # Per-route background sounds + crossing bell
+│   ├── Music.ts             # Procedural adaptive score (pad, pulse, ticks, arpeggio, flow layer, sting)
+│   ├── Ambience.ts          # Per-route background sounds + crossing bell
+│   ├── UiSounds.ts          # The UI sound family (hover, click, tab, purchase, star, rank-up, error) + the block chime
+│   ├── uiSound.ts           # uiSound('click') from anywhere: forwards to the AudioManager (silent until it exists)
+│   ├── EndingTheme.ts       # ~14 s closing cue for the credits (all notes scheduled once)
+│   └── mixMath.ts           # Pure, tested helpers: chime pitch, compressor make-up trim, tunnel impulse
 ├── ui/
 │   ├── TrackMap.ts           # Top-of-screen track progress strip
 │   ├── ProfileRenderer.ts   # (in rail/) Dual rail profile displays
-│   ├── FloatingScore.ts     # Animated floating text popups
+│   ├── FloatingScore.ts     # The one big-message spot: queues, merges bursts into one banner, tips → TipLine
+│   ├── TipLine.ts           # Small side line for tips and the coach
+│   ├── PromptBar.ts         # The 2-3 keys that matter right now (keymap / gamepad / touch; tappable on touch)
+│   ├── keyGlyphs.ts         # Key / gamepad-button / touch-button labels for an action (after rebinding)
+│   ├── glossary.ts          # Railroad words with hover / tap definitions (data-term)
+│   ├── format.ts            # One way to write mph, ft, money ($1,234 / +$35 / −$300) and banner text
+│   ├── icons.ts             # One line-icon set (replaces emoji in toasts and the event pill)
+│   ├── routeAccent.ts       # One accent colour per route (--route-accent on <body>)
 │   ├── palette.ts           # Status colours + colour-blind palette (key C)
 │   ├── PerfOverlay.ts       # FPS / frame-time counter (backtick key)
 │   ├── PhotoMode.ts         # Free orbit camera, hidden HUD, save PNG (key F)
 │   ├── RadioDispatch.ts     # Periodic dispatch messages
 │   ├── InspectionReport.ts  # Pre/post job reports with RQI
-│   ├── JobSelect.ts         # Job selection screen with US map
+│   ├── JobSelect.ts         # Job menu: Money / Stars / Career, contracts, Quick Shift, Grand Contract, shop
+│   ├── TitleMenu.ts         # Title extras: version, What's new, Settings, Credits, Fullscreen
+│   ├── Credits.ts           # Credits roll (the ending, with Marge's sign-off; also from the title)
+│   ├── ScreenFade.ts        # Fade curtain + loading bar between menu and job
+│   ├── Fullscreen.ts        # Fullscreen toggle (works alongside F11)
 │   ├── GuidedTutorial.ts    # Interactive onboarding (teaches by doing)
 │   ├── SettingsMenu.ts      # Settings / controls / how-to-play (key H)
 │   ├── Hints.ts             # Contextual control hints that retire once learned
 │   ├── Toast.ts             # Achievement / new-paint notices
-│   ├── TouchControls.ts     # On-screen sticks and buttons (touch screens only)
+│   ├── TouchControls.ts     # On-screen sticks and buttons, body.touch-ui (touch screens only; phone layout in index.html)
 │   ├── CabView.ts           # Camera 3: window frame, wipers, dashboard gauges, grind monitor
 │   └── ShareCard.ts         # Results image for sharing (clipboard or PNG)
 └── types/
     └── rail.ts              # Shared type definitions
 ```
+
+## Game.ts and the session modules
+
+`Game.ts` is kept small on purpose: it creates the long-lived systems
+(engine, input, camera, audio, sky, weather, menus), holds the grinder's own
+state (position, speed, stone angle / pressure / heat / life) and decides what
+runs each frame. The work is done by six modules in `session/`, each made once
+by the Game and given a reference to it (`this.game`):
+
+| Module | Owns | Main methods |
+|---|---|---|
+| `WorldBuilder` (`game.world`) | track, scenery, crossings, bridges/tunnels, crews, wildlife, ground, weather looks | `buildWorld`, `updateAtmosphere` |
+| `JobSession` (`game.session`) | section progress, passes, stars, damage, slow orders, combo, bonus pay, bounty, emergency, job setup (mods, machine, crew, customer, fault) | `applyInitialDefects`, `completeSegment`, `loseCombo`, `regrowUntouched`, `retrySection`, `checkJobComplete` |
+| `EventDirector` (`game.events`) | event timers (fire, welding, repair, stone change, emergencies, collectible) | `buildJobEvents`, `updateJobEvents`, `checkPhotoChallenges` |
+| `GrindingController` (`game.grinding`) | grinding cooldowns and timers | `handleGrinderMovement`, `handleGrinding`, `checkSignOff`, `drawProfiles` |
+| `HudController` (`game.hud`) | HUD elements, event pill, card queue, coach | `updateHUD`, `updateStonePanel`, `setEvent`, `showCard`, `updateHints`, `updateFeel` |
+| `JobResults` (`game.results`) | inspection pass, vista, result frame | `startInspectionPass`, `handleInspectionPass`, `showCompletionReport` |
+
+Building a job's world happens in one fixed order inside
+`WorldBuilder.buildWorld` (track → session reset and damage → slow orders →
+scenery → job events → track map), because later steps use earlier ones.
+
+The play-test scripts drive the game through `window.game`. Things they read
+that moved into a module (`track`, `segmentCompleted`, `completedCount`,
+`segmentPasses`, `segmentStars`, `sectionKinds`, `emergency`, `features`,
+`holdsUsed`, `eventText`) are getters on the Game. The bot also *replaces*
+`game.completeSegment`, `game.setEvent` and `game.showCard` to log them, so
+the modules always call those through the Game (`this.game.showCard(...)`),
+never the module's own copy.
 
 ## Data Flow
 
@@ -117,7 +187,7 @@ Game.ts (orchestrator)
   ├── RailGrinder ─── 9 car groups, each positioned independently via bogie method
   │   └── GrindModules[] ─── depress when grinding active
   │
-  ├── handleGrinding() ─── each frame while SPACE held (numbers from game/rules.ts):
+  ├── GrindingController.handleGrinding() ─── each frame while SPACE held (numbers from game/rules.ts):
   │   ├── RailProfile.removeMetalAt() ─── modifies the 2D cross-section
   │   ├── RailSegment.setProfile() ─── rewrites that segment's vertices in place
   │   ├── RailSegment.setGrindProgress() ─── rust → steel, driven by section accuracy
@@ -228,29 +298,29 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 ### Living World: Time, Weather, Regions
 - **Time of day** (`DayNightCycle`): a `clock` runs 0→4 (dawn, day, dusk, night). Each phase lasts `PHASE_SECONDS` — it holds for the first half, then blends into the next. Every frame the two neighbouring presets are blended, then weather is layered on top (`overcast` greys the sky and dims the sun; `snowCover` whitens the ground). `darkness` (0..1) is what headlights, beacons, lamps and windows read.
 - **Weather** (`Weather`): each `Region` has a climate (`CLIMATES`) — rain or snow, how often, how heavy. A small director picks a new state every 50–120 s and everything eases toward it. P forces showers on/off.
-- **Region** (`types/rail.ts`, set per job in `JobSelect`): picks the landmarks, the climate, the background sounds and the countryside (`REGION_SCENERY` in `Game.ts`: tree density and distant mountains — none on the prairie or in Chicago).
-- **Slow orders** (`Game.slowOrderSpeedLimit`): 2 m/s inside one; ahead of one, the speed that can still brake (10 m/s²) down to the limit in time. SHIFT fast travel never raises it.
+- **Region** (`types/rail.ts`, set per job in `JobSelect`): picks the landmarks, the climate, the background sounds and the countryside (`REGION_SCENERY` in `session/WorldBuilder.ts`: tree density and distant mountains — none on the prairie or in Chicago).
+- **Slow orders** (`GrindingController.slowOrderSpeedLimit`): 2 m/s inside one; ahead of one, the speed that can still brake (10 m/s²) down to the limit in time. SHIFT fast travel never raises it.
 - **Landmarks**: static parts are merged into one mesh per material ("baked"), so a whole route of landmarks costs only a handful of draw calls. `blocks(x, z)` is passed to `Environment` so trees stay off roads and landmarks.
-- **Level crossings**: `Game.crossingOccupancy()` reports the stretches of track the grinder and any passing freight are on, plus ~6 s of travel ahead. A crossing closes when its spot is inside one of them. Cars stop at the stop line (x = +12 / −8). Only a car already between the lines when the lights start may carry on and clear the tracks.
+- **Level crossings**: `WorldBuilder.crossingOccupancy()` reports the stretches of track the grinder and any passing freight are on, plus ~6 s of travel ahead. A crossing closes when its spot is inside one of them. Cars stop at the stop line (x = +12 / −8). Only a car already between the lines when the lights start may carry on and clear the tracks.
 - **Clearances**: nothing may stand within ~2.2 m of the main track centre, or 3.3–6.7 m on the right where the adjacent track's freight passes. Lineside poles, mileposts and signals are placed by distance along the track (`Environment.placeLineside`) so they stay clear on curves too.
 - **Freight work-zone speed** (`freightAllowedSpeed` in `PassingTrain.ts`): the freight brakes to 11 m/s (~25 mph) before the zone around the grinder, then speeds back up once past it.
 - **Rain/snow shelter** (`Weather.setShelter`): `Game` passes a chain of points along the consist each frame; drops that land within 1.7 m of one and below roof height are removed.
 - **Tests for the performance work** (`core/performance.test.ts`): merged meshes keep their place and shadow rules, the lookup table matches the spline to under 1 mm, and grinding rewrites only one segment's slice of the rail buffer.
 - **Tests for the world logic**: `world/Landmarks.test.ts` covers the crossing car. `world/livingWorld.test.ts` covers time-of-day blending, the weather director, freight speed and slow-order braking. These are pure functions, so they need no browser.
-- **Hot rail** (`RailSegment.heatUp`): `Game.handleGrinding` heats the segments under each grinding car; they cool in `update()` over ~3.5 s.
+- **Hot rail** (`RailSegment.heatUp`): `GrindingController.handleGrinding` heats the segments under each grinding car; they cool in `update()` over ~3.5 s.
 
 ### Game Feel, Progression and Job Events
-- **Scoring** (`game/scoring.ts`, `game/defects.ts`): every section gets a damage kind (seeded by job, weighted by region) with its own ideal aim/pressure; `Game.completeSegment` decides perfect passes and feeds the `Combo`. Hit-stop (`Engine.hitStop`), camera punch, fanfares and spark fountains scale with how well the section went.
-- **Meta** (`game/meta.ts`, `achievements.ts`, `story.ts`): everything after a job happens in `Game.afterJobProgress` — stats, daily streak, route condition, grade + medal, ghost, achievements, new liveries. All saved with `core/storage`.
-- **Job events** (`Game.buildJobEvents` / `updateJobEvents`): crews, broken rail, fire, stone wear, the train hold, new-damage cards. Which are on comes from `featuresFor(jobsDone)` in `game/lessons.ts`.
-- **Screen effects** (`Engine.fx`, set in `Game.updateScreenFx`): heat haze (UV wobble around the projected stones, smaller with distance), lightning flash, and sun shafts (a 20-sample radial smear of HDR-bright sky toward the sun) all run in the existing output pass — no extra render passes.
-- **World looks** (`Game.updateWorldFx`): wetness (ground + ballast darker, ballast glossier), cloud shadows (noise in the ground's fragment shader), season (Environment recolours deciduous canopies per instance and tints greens; pines are `userData.evergreen`).
+- **Scoring** (`game/scoring.ts`, `game/defects.ts`): every section gets a damage kind (seeded by job, weighted by region) with its own ideal aim/pressure; `JobSession.completeSegment` decides perfect passes and feeds the `Combo`. Hit-stop (`Engine.hitStop`), camera punch, fanfares and spark fountains scale with how well the section went.
+- **Meta** (`game/meta.ts`, `achievements.ts`, `story.ts`): everything after a job happens in `JobResults.afterJobProgress` — stats, daily streak, route condition, grade + medal, ghost, achievements, new liveries. All saved with `core/storage`.
+- **Job events** (`EventDirector.buildJobEvents` / `updateJobEvents`): crews, broken rail, fire, stone wear, the train hold, new-damage cards. Which are on comes from `featuresFor(jobsDone)` in `game/lessons.ts`.
+- **Screen effects** (`Engine.fx`, set in `WorldBuilder.updateScreenFx`): heat haze (UV wobble around the projected stones, smaller with distance), lightning flash, and sun shafts (a 20-sample radial smear of HDR-bright sky toward the sun) all run in the existing output pass — no extra render passes.
+- **World looks** (`WorldBuilder.updateWorldFx`): wetness (ground + ballast darker, ballast glossier), cloud shadows (noise in the ground's fragment shader), season (Environment recolours deciduous canopies per instance and tints greens; pines are `userData.evergreen`).
 
 ### Depth and Engagement (round 2)
 - **Target profile per route** (`depth.applyTemplate`): `Game.targetProfile.points` is rebuilt from the AREMA base each job. Removing metal raises y, so relief adds to the target's y.
 - **Curves** (`depth.curvePeaks`): `applyInitialDefects` measures each section's heading change (`sectionTurn`, + = left) and adds gauge-face wear to the outer rail and crown wear to the inner.
 - **Pre-job choices** (`InspectionReport.showPreJobReport` resolves `{ stone, plan }`): stone grade multiplies removal, heat and the section bonus; the plan pays `depth.planBonus` at the end.
-- **Engagement state** lives in `game/engage.ts` (all saved via `core/storage`). `Game.buildJobEvents` reads modifiers, rank perks, depot crew and machine at job start; `afterJobProgress` updates the session tally.
+- **Engagement state** lives in `game/engage.ts` (all saved via `core/storage`). `EventDirector.buildJobEvents` reads modifiers, rank perks, depot crew and machine at job start; `afterJobProgress` updates the session tally.
 - **Retry a section**: every rail profile is copied at job start (`startProfiles`); `retrySection` copies a section back and marks it practice (`practiced`), which skips the bonus and the combo.
 - **Keys**: `InputManager` translates every physical key through `buildLookup(settings.keymap)` before the game sees it, so game code always checks the default key names. Touch controls and the gamepad feed the same "virtual keys".
 - **Money for job events** (fines, close calls, holds) is in `EVENT_PAY` in `game/rules.ts`.
@@ -259,11 +329,24 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 ### Round 3: play-test, feel, depth, loop
 - **Play-test bot** (`scripts/playtest.mjs`, `npm run playtest`): installs a "brain" with `engine.onUpdate` that drives the virtual keys (`input.isKeyDown` / `wasKeyPressed` are replaced), and wraps `floatingScore.show`, `toast.show`, `showCard`, `radioDispatch.say` and `setEvent` to log every message. Vite runs with `hmr: false` (a dependency-optimisation reload used to swap the page mid-run).
 - **Fixes it found**: over-ground points within 3× tolerance now count for completion (`OVERGRIND_ALLOWANCE` in `RailProfile`), a section with nothing left above the target is signed off at 1★ (`checkSignOff`, `sectionHasExcess`), the end-of-track brake no longer traps the consist, the stones lift at the end of the track, `findWorstZones` compares signed peaks (humps next to over-ground dips used to be hidden), welding starts when you stop anywhere within 70 m, slow orders are really 10 mph, regrowth is capped (`REGROWTH_MAX`), pass estimates use the deepest hump, stone wear and removal were rebalanced, and work-crew zones shrank.
-- **Messages**: `FloatingScore` stacks messages in one column (max 3, a short queue, `'low'` priority tips are dropped when busy). A finished section is one `banner()` with a "what's next" footer (`Game.nextNudge`: combo step, bounty, or route RQI toward the next job star).
+- **Messages** (round 4: one channel): `FloatingScore` has ONE big-message spot. Messages arriving within ~0.45 s are merged into one banner, later ones queue (several waiting come out as one banner), `'low'` priority tips go to the small `TipLine`. Toasts show at most two at once; the radio waits while a card uses its corner. `show` / `banner` / `toast.show` / `radioDispatch.say` / `showCard` stay the entry points, so the play-test still logs every call. A finished section is one `banner()` with a "what's next" footer (`JobSession.nextNudge`: combo step, bounty, or route RQI toward the next job star).
 - **Rail surface**: `RailBatch` has a 4th data row per segment (damage kind, strength, running-band centre and half-width). The rail shader draws damage marks from local coordinates (`aLoc` attribute); the shine strip discards outside the band, which `RailSegment.measureBand` takes from the profile's highest points.
 - **Per-job world objects** (`Structures`, `TrackDetail`, `Bystanders`, `Hazards`, `DamageOverlay`) are built in `buildWorld` before the environment, so trees keep off them, and are disposed on the next build. Each is one or two draw calls.
-- **Feel**: `Music` runs on the audio clock (scheduled 0.25 s ahead); `Game.updateFeel` sets its level, the spark/sound combo boost, the warm edge glow and the heat rumble. `CameraController.startReplay` is the close-call shot; the camera leans with track curvature and pulls back with speed.
+- **Feel**: `Music` runs on the audio clock (scheduled 0.25 s ahead); `HudController.updateFeel` sets its level, the spark/sound combo boost, the warm edge glow and the heat rumble. `CameraController.startReplay` is the close-call shot; the camera leans with track curvature and pulls back with speed.
 - **New regions** (`desert`, `forest`, `appalachia`): every `Record<Region, …>` has an entry (climate, ambience, defect weights, route names, structures, colour look, landmarks), so adding another region is a type-checked checklist.
+
+### Round 4: sound and effects
+- **Sound family** (`audio/UiSounds.ts`): every menu / feedback sound is a few soft notes from the music's C-major-pentatonic palette through one shared low-pass filter, capped in how many can ring at once. Call `uiSound('click')` (`audio/uiSound.ts`) from any UI file: the AudioManager registers itself there, and before it exists (or before the first click unlocks sound) the call does nothing.
+- **Block chime**: each 5 m block that reaches its target plays `blockChime(step)`; the pitch climbs the pentatonic scale along a chain of good blocks (`chimeFrequency` in `mixMath.ts`, tested), so it always fits the music.
+- **Mix**: everything goes through a gentle "glue" compressor and a limiter; `compressorTrim` undoes their built-in make-up gain so the mix doesn't get louder. In tunnels a ConvolverNode adds an echo made by `makeTunnelImpulse`.
+- **Ending theme** (`audio/EndingTheme.ts`): a ~14 s C-major closing cue for the credits; all ~120 notes are scheduled once when it starts, `stop()` fades it and cancels the rest.
+- **Flow ("in the groove", `session/Groove.ts`)**: after ~5 s on target, `audio.flowOn()` (Music's FLOW layer), `grindEffects.setFlow(true)` (on-target sparks ease to gold over ~1 s) and `camera.setFlow(true)` (leans in). The gold `#groove-pill` is the only text for it.
+- **Sparks** (`effects/GrindEffects.ts`, `SparkSystem.ts`): sparks come from all 64 stones (4 grinding cars × 8 stones × 2 rails). One buffer (1600 sparks) is drawn twice: streaks, and glowing heads for the bloom; its first 64 slots are the white-hot contact patches. `celebrateBlock(strength)` flares the sparks, pops a small fountain from every car and pulses the bloom pass (gentler with Reduced flashing).
+- **Glow pools** (`effects/GlowPool.ts`): the light the sparks throw on the ballast is faked with one additive, flat InstancedMesh (one pool per grinding car, one draw call, hidden when not grinding) instead of real lights, which would cost on every lit pixel.
+- **Angle tick**: each whole-degree click of a stone's angle plays a soft tick (a firmer click on the target angle), and `HudController.angleTick` blinks a matching mark beside that rail's ANGLE readout.
+
+### Touch screens and phones
+`ui/TouchControls.ts` is only built when the main pointer is a finger. It adds `body.touch-ui`, sets `input.lastDevice = 'touch'` (so prompts and hints show the on-screen labels), and draws two thumb sticks, ▲ ▼ ≫, GRIND (a toggle) and camera / pause. Rarer actions (spray, change stones, cruise, back up, hold the train, retry) appear as tappable buttons in the prompt bar when they're useful. The "TOUCH SCREENS" styles at the end of `index.html` fit the HUD around the controls on landscape (`max-height: 500px`) and portrait (`max-width: 500px`) phones. Nothing on a phone may be wider than the screen: the mobile browser would widen the page and push the edge-pinned controls off screen.
 
 ### Career Mode
 `game/career.ts` is pure logic (no DOM): pay per contract from stars, upgrade prices and effects, and unlock checks from total career stars. `JobSelect` shows the balance, locks contracts and runs the upgrade shop; `Game` applies upgrade multipliers (heat, removal rate, stone width) when a job starts and pays out on completion. Balance numbers live in `career.ts` and `rules.ts`. Add `?unlock` to the URL to open every contract while testing.

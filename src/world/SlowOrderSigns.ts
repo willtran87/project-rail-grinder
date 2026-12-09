@@ -52,7 +52,16 @@ interface Sign {
   /** Instance slot in the post / front / back meshes */
   index: number;
   flipT: number;        // -1 = not flipping, else 0..1 progress
+  /** After the flip: seconds of showing CLEAR before the crew pulls the sign (-1 = not yet) */
+  hold: number;
+  /** Being pulled: 0..1 progress of tipping over and sinking away (-1 = standing) */
+  pullT: number;
 }
+
+/** How long the green CLEAR side shows before the sign is pulled (s) */
+const HOLD_TIME = 1.6;
+/** How long the sign takes to tip over and disappear (s) */
+const PULL_TIME = 1.2;
 
 /**
  * All signs are drawn as three InstancedMeshes (every post, every yellow face,
@@ -102,7 +111,7 @@ export class SlowOrderSigns {
       pos.copy(tp.position).addScaledVector(tp.right, SIDE_OFFSET);
       pos.y = -0.6; // ground level
       quat.setFromRotationMatrix(basis.makeBasis(tp.right, tp.up, tp.forward));
-      const sign: Sign = { base: new THREE.Matrix4().compose(pos, quat, one), index: this.posts.count, flipT: -1 };
+      const sign: Sign = { base: new THREE.Matrix4().compose(pos, quat, one), index: this.posts.count, flipT: -1, hold: -1, pullT: -1 };
       this.posts.count++; this.fronts.count++; this.backs.count++;
       this.posts.setMatrixAt(sign.index, this._m.multiplyMatrices(sign.base, SlowOrderSigns.POST_LOCAL));
       this.placeBoard(sign, 0);
@@ -114,29 +123,72 @@ export class SlowOrderSigns {
     }
   }
 
-  /** Put a sign's board (both faces) at a spin angle around its post */
-  private placeBoard(sign: Sign, angle: number): void {
-    this._spin.makeRotationY(angle).premultiply(SlowOrderSigns.BOARD_LOCAL).premultiply(sign.base);
+  /**
+   * Put a sign's board (both faces) at a spin angle around its post.
+   * @param frame - where the sign stands (its base, or the base tipped over while being pulled)
+   */
+  private placeBoard(sign: Sign, angle: number, frame: THREE.Matrix4 = sign.base): void {
+    this._spin.makeRotationY(angle).premultiply(SlowOrderSigns.BOARD_LOCAL).premultiply(frame);
     this.fronts.setMatrixAt(sign.index, this._m.multiplyMatrices(this._spin, SlowOrderSigns.FRONT_LOCAL));
     this.backs.setMatrixAt(sign.index, this._m.multiplyMatrices(this._spin, SlowOrderSigns.BACK_LOCAL));
   }
 
-  /** Section cleared: spin its board round to green */
+  /**
+   * Section cleared: spin its board round to green, show CLEAR for a moment,
+   * then the sign is pulled: it tips over away from the track and sinks out
+   * of sight (#46: the slow order is really gone).
+   */
   clear(section: number): void {
     const sign = this.signs.get(section);
     if (sign && sign.flipT < 0) sign.flipT = 0;
   }
 
+  private _tip = new THREE.Matrix4();
+  private _tipRot = new THREE.Matrix4();
+  private static readonly HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
+
   update(dt: number): void {
     let moved = false;
     for (const sign of this.signs.values()) {
-      if (sign.flipT < 0 || sign.flipT >= 1) continue;
-      sign.flipT = Math.min(1, sign.flipT + dt / FLIP_TIME);
-      const t = sign.flipT;
-      // Ease out with a little overshoot so it "snaps" into place
-      const eased = 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
-      this.placeBoard(sign, Math.PI * eased);
-      moved = true;
+      // 1. Spin round to the green CLEAR side
+      if (sign.flipT >= 0 && sign.flipT < 1) {
+        sign.flipT = Math.min(1, sign.flipT + dt / FLIP_TIME);
+        const t = sign.flipT;
+        // Ease out with a little overshoot so it "snaps" into place
+        const eased = 1 + 2.2 * Math.pow(t - 1, 3) + 1.2 * Math.pow(t - 1, 2);
+        this.placeBoard(sign, Math.PI * eased);
+        if (sign.flipT >= 1) sign.hold = HOLD_TIME;
+        moved = true;
+        continue;
+      }
+      // 2. Show CLEAR for a moment
+      if (sign.hold > 0) {
+        sign.hold -= dt;
+        if (sign.hold <= 0) sign.pullT = 0;
+        continue;
+      }
+      // 3. Pulled: tip over (away from the track) and sink into the ground
+      if (sign.pullT >= 0 && sign.pullT < 1) {
+        sign.pullT = Math.min(1, sign.pullT + dt / PULL_TIME);
+        const t = sign.pullT;
+        if (t >= 1) {
+          // Gone: shrink every part to nothing
+          this.posts.setMatrixAt(sign.index, SlowOrderSigns.HIDDEN);
+          this.fronts.setMatrixAt(sign.index, SlowOrderSigns.HIDDEN);
+          this.backs.setMatrixAt(sign.index, SlowOrderSigns.HIDDEN);
+        } else {
+          const tilt = 1.45 * t * t;                       // falls faster and faster
+          const sink = Math.max(0, t - 0.55) / 0.45 * 2.4; // then drops out of sight
+          // Pivot at the foot of the post, turning about the along-track
+          // axis, so the top swings out away from the rails
+          this._tipRot.makeRotationZ(tilt);
+          this._tip.makeTranslation(0, -sink, 0).multiply(this._tipRot).premultiply(sign.base);
+          this.posts.setMatrixAt(sign.index, this._m.multiplyMatrices(this._tip, SlowOrderSigns.POST_LOCAL));
+          this.placeBoard(sign, Math.PI, this._tip);
+        }
+        this.posts.instanceMatrix.needsUpdate = true;
+        moved = true;
+      }
     }
     if (moved) {
       this.fronts.instanceMatrix.needsUpdate = true;

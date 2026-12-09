@@ -8,12 +8,18 @@
  * Everyone waves while the consist is close. Bodies are merged into one mesh;
  * the waving arms are one InstancedMesh and the camera flashes another, so the
  * whole crowd is three draw calls.
+ *
+ * Everyone stands on the real ground (groundHeightAt). The world builder makes
+ * the Bystanders *before* the job's terrain exists, so the people are only
+ * built on the first update(), when the new terrain is in place.
  */
 
 import * as THREE from 'three';
 import type { RailTrack } from '../rail/RailTrack';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { groundHeightAt } from './Terrain';
 
+/** The old flat ground level (the track bed); the platform sits relative to it */
 const GROUND_Y = -0.6;
 
 interface Person {
@@ -50,7 +56,17 @@ export class Bystanders {
    * @param crossings - track distances of the level crossings
    * @param platformAt - track distance for the platform (null: none)
    */
-  constructor(private track: RailTrack, crossings: number[], platformAt: number | null, seed: number) {
+  constructor(private track: RailTrack, private crossings: number[], private platformAt: number | null, private seed: number) {
+    // Known straight away (the world builder keeps scenery off the platform)
+    this.platform = platformAt === null ? null : { from: platformAt - 9, to: platformAt + 9 };
+  }
+
+  private built = false;
+
+  /** Build the people, tripods and platform (on the first update; see the header) */
+  private build(): void {
+    this.built = true;
+    const { crossings, platformAt, seed } = this;
     let s = seed >>> 0 || 7;
     const rand = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
     const bodies = new THREE.Group();
@@ -61,7 +77,7 @@ export class Bystanders {
       // the camera on its tripod
       const tp = this.track.getTrackPoint(c + 4);
       const cam = tp.position.clone().addScaledVector(tp.right, -6.2);
-      cam.y = GROUND_Y + 1.45;
+      cam.y = groundHeightAt(cam.x, cam.z) + 1.45;
       const tri = new THREE.Group();
       for (let k = 0; k < 3; k++) {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.45, 0.03), new THREE.MeshStandardMaterial({ color: 0x222222 }));
@@ -77,8 +93,8 @@ export class Bystanders {
       bodies.add(tri);
       this.cameras.push({ pos: cam, dist: c + 4, timer: 0, flash: 0 });
     }
-    // The platform: a slab with a shelter, and kids (and a parent) waving
-    this.platform = platformAt === null ? null : { from: platformAt - 9, to: platformAt + 9 };
+    // The platform: a slab with a shelter, and kids (and a parent) waving.
+    // It belongs to the railway, so it sits at track level (GROUND_Y)
     if (platformAt !== null) {
       const tp = this.track.getTrackPoint(platformAt);
       const yaw = Math.atan2(tp.forward.x, tp.forward.z);
@@ -125,11 +141,10 @@ export class Bystanders {
     this.flashes.count = this.cameras.length;
     this.flashes.frustumCulled = false;
     this.group.add(this.arms, this.flashes);
-    this.update(0, -1e9, -1e9);
   }
 
   /** One person: legs, body, head and the arm that doesn't wave (baked); the waving arm is an instance */
-  private addPerson(g: THREE.Group, dist: number, lateral: number, scale: number, rand: () => number, floor = GROUND_Y): void {
+  private addPerson(g: THREE.Group, dist: number, lateral: number, scale: number, rand: () => number, floor?: number): void {
     const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(this.track.totalLength - 0.1, dist)));
     const p = new THREE.Group();
     const shirt = SHIRTS[Math.floor(rand() * SHIRTS.length)];
@@ -144,7 +159,9 @@ export class Bystanders {
     box(0.21, 0.23, 0.21, SKIN[Math.floor(rand() * SKIN.length)], 0, 1.55);
     if (rand() < 0.5) box(0.26, 0.08, 0.26, [0xc0392b, 0x222222, 0x2e5fa0][Math.floor(rand() * 3)], 0, 1.7);
     const yaw = Math.atan2(tp.forward.x, tp.forward.z) + Math.PI / 2 + (rand() - 0.5) * 0.5; // face the track
-    p.position.copy(tp.position).addScaledVector(tp.right, lateral).setY(floor);
+    p.position.copy(tp.position).addScaledVector(tp.right, lateral);
+    // Feet on the ground (or on the given floor, e.g. the platform)
+    p.position.y = floor ?? groundHeightAt(p.position.x, p.position.z);
     p.rotation.y = yaw;
     p.scale.setScalar(scale);
     g.add(p);
@@ -153,11 +170,24 @@ export class Bystanders {
     this.people.push({ shoulder, yaw, dist, scale, phase: rand() * 6, wave: 0 });
   }
 
+  /** A section was just finished here: people within reach wave until cheerUntil */
+  private cheerAt = 0;
+  private cheerUntil = -1;
+
+  /** Section finished (#46): anyone within ~150 m of `dist` waves for a few seconds */
+  cheer(dist: number, seconds = 4): void {
+    this.cheerAt = dist;
+    this.cheerUntil = this.time + seconds;
+  }
+
   /** @param consistFrom / consistTo - track distances the consist covers */
   update(dt: number, consistFrom: number, consistTo: number): void {
+    if (!this.built) this.build();
     this.time += dt;
+    const cheering = this.time < this.cheerUntil;
     this.people.forEach((p, i) => {
-      const near = consistTo > p.dist - 60 && consistFrom < p.dist + 30;
+      const near = (consistTo > p.dist - 60 && consistFrom < p.dist + 30)
+        || (cheering && Math.abs(p.dist - this.cheerAt) < 150);
       p.wave += ((near ? 1 : 0) - p.wave) * Math.min(1, dt * 3);
       // Arm up and waving side to side when near, hanging down otherwise
       const angle = p.wave * (2.5 + Math.sin(this.time * (p.scale < 0.9 ? 9 : 6) + p.phase) * 0.45);

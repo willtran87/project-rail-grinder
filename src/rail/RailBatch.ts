@@ -446,6 +446,21 @@ export class RailBatch {
             }
           }`)
         .replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = vSegB.rgb;')
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+          // Mirror sheen on ground rail: polished steel reflects the sky, so it
+          // stays bright from every camera, strongest at grazing angles (the
+          // classic shiny ribbon running into the distance). "polish" comes from
+          // the segment's colour: rusty rail is dark, ground rail near white.
+          {
+            float polish = smoothstep( 0.45, 0.8, dot( vSegA.rgb, vec3( 0.333 ) ) );
+            float facing = clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 );
+            float fres = 0.35 + 0.65 * pow( 1.0 - facing, 3.0 );
+            vec3 sky = vec3( 0.55, 0.6, 0.7 );
+            #if NUM_HEMI_LIGHTS > 0
+              sky = hemisphereLights[ 0 ].skyColor * 0.9 + 0.08;
+            #endif
+            totalEmissiveRadiance += sky * polish * fres * smoothstep( -0.2, 0.6, vUp ) * 0.9;
+          }`)
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSegA.a;')
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSegB.a;');
     };

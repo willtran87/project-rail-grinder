@@ -3,14 +3,27 @@
  *
  * Shows current profile vs target, color-coded deviations, AND the current
  * stone contact position so players can see exactly where they're grinding.
+ *
+ * Made to answer "am I on target?" at a glance (IMPROVEMENTS.md #35):
+ *   - a big orange AIM MARKER above the plot shows where the stone is
+ *   - the HUMP the stone is on is painted: green = right on its worst spot,
+ *     amber = on its side, red = the stone is on good metal (you'd cut
+ *     below the target there)
+ *   - one MATCH bar per rail: how much of this stretch is within tolerance
+ *     (80% finishes it; the white tick marks that line)
+ * All three use the active palette, so the colour-blind palette (C) works,
+ * and they stay in the simple display (V).
  */
 
 import { RailProfile } from './RailProfile';
-import type { TargetProfile } from '../types/rail';
+import type { TargetProfile, ProfileDeviation } from '../types/rail';
 import { getPalette, isColorblindMode } from '../ui/palette';
+import { COMPLETION_ACCURACY } from '../game/rules';
 
 const PADDING = 30;
 const LABEL_COLOR = '#888';
+/** One font for the whole interface (see index.html --ui-font) */
+const FONT = 'Inter, -apple-system, sans-serif';
 const GRID_COLOR = 'rgba(255, 255, 255, 0.08)';
 const CONTACT_COLOR = '#ff8800';
 
@@ -79,7 +92,7 @@ export class ProfileRenderer {
     ctx.lineTo(wx + 7, top + 6);
     ctx.closePath();
     ctx.fill();
-    ctx.font = 'bold 8px monospace';
+    ctx.font = `700 9px ${FONT}`;
     ctx.textAlign = 'center';
     ctx.fillText('AIM HERE', wx, top + 3);
 
@@ -94,7 +107,7 @@ export class ProfileRenderer {
       else if (dev > target.tolerance * 4 && this.stonePressure < 55) cue = 'PUSH HARDER';
     }
     if (!cue) return;
-    ctx.font = 'bold 10px monospace';
+    ctx.font = `700 11px ${FONT}`;
     ctx.fillStyle = cue === 'EASE OFF' ? '#ff8a5a' : '#ffffff';
     ctx.fillText(cue, width / 2, toCanvasY(minY) + 30);
   }
@@ -199,6 +212,13 @@ export class ProfileRenderer {
     // the simple display leaves it out
     if (!this.simple) this.drawGridCached(ctx, bounds.minX, bounds.maxX, minY, maxY, toCanvasX, toCanvasY);
 
+    // How this rail compares with the target (one shared result: read it now)
+    const dev = target ? current.compare(target) : null;
+    const match = dev ? dev.withinTolerance : 0;
+
+    // The hump the stone is on, filled green / amber / red (under the curves)
+    if (this.stoneVisible && target && dev) this.drawHumpFill(ctx, current, target, dev, toCanvasX, toCanvasY);
+
     // Draw stone contact zone (always visible when stone is shown)
     if (this.stoneVisible) {
       this.drawStoneContact(ctx, toCanvasX, toCanvasY, minY, maxY);
@@ -277,7 +297,7 @@ export class ProfileRenderer {
       }
       if (wouldOvergrind) {
         ctx.fillStyle = 'rgba(255, 0, 60, 0.15)';
-        ctx.font = 'bold 11px sans-serif';
+        ctx.font = `700 11px ${FONT}`;
         ctx.textAlign = 'center';
         ctx.fillText('WARNING: WILL OVER-GRIND', width / 2, height - 8);
       }
@@ -325,11 +345,116 @@ export class ProfileRenderer {
     // Big "aim here" marker and what to do next
     if (target) this.drawGuidance(ctx, current, target, toCanvasX, toCanvasY, minY, width);
 
+    // The MATCH bar (both displays)
+    if (target) this.drawMatchBar(ctx, match);
+
     // Draw labels and legend (detailed display only)
     if (!this.simple) this.drawLabels(ctx, width, current, target);
   }
 
-  /** Draw the stone contact zone — dimmed when aiming, bright when grinding */
+  /**
+   * MATCH bar at the top left: how much of this rail is within tolerance
+   * right here. Fills toward the white tick at 80% (the finish line).
+   */
+  private drawMatchBar(ctx: CanvasRenderingContext2D, match: number): void {
+    const pal = getPalette();
+    const x = 8, y = 5, w = 84, h = 8;
+    const pct = Math.round(match * 100);
+    const color = match >= COMPLETION_ACCURACY ? pal.good : match >= 0.5 ? pal.close : pal.bad;
+    ctx.fillStyle = 'rgba(255,255,255,0.1)';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w * Math.max(0, Math.min(1, match)), h);
+    // The finish line
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x + w * COMPLETION_ACCURACY - 1, y - 2, 2, h + 4);
+    ctx.font = `700 10px ${FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = color;
+    ctx.fillText(`MATCH ${pct}%`, x + w + 6, y + h);
+  }
+
+  /**
+   * Fill the hump under the stone (between the rail and the target line):
+   *   green - the stone is centred on the hump's worst spot (the AIM HERE arrow)
+   *   amber - it's on the hump, but off to one side
+   *   red   - there's no hump under the stone: it's on metal that's already
+   *           right (or over-ground), so cutting here goes below the target
+   * Brighter while grinding, fainter while just aiming.
+   */
+  private drawHumpFill(
+    ctx: CanvasRenderingContext2D, current: RailProfile, target: TargetProfile, dev: ProfileDeviation,
+    toCanvasX: (x: number) => number, toCanvasY: (y: number) => number,
+  ): void {
+    const pts = current.points;
+    const tpts = target.points;
+    const d = dev.pointDeviations;
+    const n = Math.min(d.length, pts.length, tpts.length);
+    if (n < 2) return;
+    const tol = target.tolerance;
+    const pal = getPalette();
+    const step = pts[1].x - pts[0].x || 0.5;
+    const clampI = (i: number) => Math.max(0, Math.min(n - 1, i));
+    const c = clampI(Math.round((this.stoneX - pts[0].x) / step));
+    const half = Math.max(1, Math.round(this.stoneWidth / 2 / step));
+    // The hump point nearest the stone's centre, within the stone's width
+    let hit = -1;
+    for (let k = 0; k <= half && hit < 0; k++) {
+      if (c - k >= 0 && d[c - k] > tol) hit = c - k;
+      else if (c + k < n && d[c + k] > tol) hit = c + k;
+    }
+    const alpha = this.stoneGrinding ? 0.55 : 0.3;
+    ctx.globalAlpha = alpha;
+    if (hit < 0) {
+      // No hump here: a red band on the rail under the stone (only worth
+      // showing while the stone is down, or the rail still needs work somewhere)
+      if (!this.stoneGrinding && !this.worstZones.some((z) => z.severity > tol)) { ctx.globalAlpha = 1; return; }
+      ctx.strokeStyle = pal.bad;
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      for (let i = clampI(c - half); i <= clampI(c + half); i++) {
+        const X = toCanvasX(pts[i].x), Y = toCanvasY(pts[i].y);
+        if (i === clampI(c - half)) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
+      }
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      return;
+    }
+    // That hump's extent and its peak
+    let a = hit, b = hit;
+    while (a > 0 && d[a - 1] > tol) a--;
+    while (b < n - 1 && d[b + 1] > tol) b++;
+    // Green when the stone is centred (within 3 mm) on a marked worst spot of
+    // this hump: the same test as the "AIM ▶" cue in drawGuidance
+    const xa = Math.min(pts[a].x, pts[b].x), xb = Math.max(pts[a].x, pts[b].x);
+    const centred = this.worstZones.some((z) => z.severity > tol && z.centerX >= xa && z.centerX <= xb
+      && Math.abs(z.centerX - this.stoneX) <= 3);
+    const color = centred ? pal.good : pal.close;
+    // Humps are fractions of a millimetre on a plot ~15 mm tall, so the space
+    // between the rail and the target line is too thin to see: the hump is
+    // painted as a thick band along the rail instead (plus that thin fill)
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 9;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = a; i <= b; i++) {
+      const X = toCanvasX(pts[i].x), Y = toCanvasY(pts[i].y);
+      if (i === a) ctx.moveTo(X, Y); else ctx.lineTo(X, Y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = color;
+    for (let i = b; i >= a; i--) ctx.lineTo(toCanvasX(tpts[i].x), toCanvasY(tpts[i].y));
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineCap = 'butt';
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * The stone: a band as wide as the stone's contact patch, a line down its
+   * centre, and a big arrow above the plot (the aim marker). Solid and bright
+   * while grinding, dashed and lighter while just aiming.
+   */
   private drawStoneContact(
     ctx: CanvasRenderingContext2D,
     toCanvasX: (x: number) => number,
@@ -341,68 +466,45 @@ export class ProfileRenderer {
     const top = toCanvasY(minY);
     const bottom = toCanvasY(maxY);
     const centerX = toCanvasX(this.stoneX);
+    const grinding = this.stoneGrinding;
+    const p = this.stonePressure / 100;
 
-    if (this.stoneGrinding) {
-      // ACTIVE: bright orange zone
-      const alpha = 0.1 + (this.stonePressure / 100) * 0.15;
-      ctx.fillStyle = `rgba(255, 136, 0, ${alpha})`;
-      ctx.fillRect(left, top, right - left, bottom - top);
+    // Contact patch
+    ctx.fillStyle = grinding ? `rgba(255, 136, 0, ${0.08 + p * 0.12})` : 'rgba(255, 200, 100, 0.06)';
+    ctx.fillRect(Math.min(left, right), top, Math.abs(right - left), bottom - top);
 
-      ctx.strokeStyle = CONTACT_COLOR;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.moveTo(centerX, top);
-      ctx.lineTo(centerX, bottom);
-      ctx.stroke();
+    // Centre line
+    ctx.strokeStyle = grinding ? CONTACT_COLOR : 'rgba(255, 190, 90, 0.8)';
+    ctx.lineWidth = grinding ? 2 : 1.5;
+    ctx.setLineDash(grinding ? [] : [5, 3]);
+    ctx.beginPath();
+    ctx.moveTo(centerX, top);
+    ctx.lineTo(centerX, bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
 
-      // Label
-      ctx.fillStyle = CONTACT_COLOR;
-      ctx.font = 'bold 9px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('GRINDING', centerX, top - 8);
+    // The big aim marker above the plot: an arrow pointing down at the rail
+    ctx.fillStyle = grinding ? CONTACT_COLOR : '#ffb45a';
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(centerX, top - 1);
+    ctx.lineTo(centerX - 9, top - 14);
+    ctx.lineTo(centerX + 9, top - 14);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fill();
 
-      // Pressure arrow (solid, bright)
-      const arrowY = toCanvasY(0);
-      const arrowSize = 3 + (this.stonePressure / 100) * 5;
-      ctx.fillStyle = CONTACT_COLOR;
-      ctx.beginPath();
-      ctx.moveTo(centerX, arrowY);
-      ctx.lineTo(centerX - arrowSize, arrowY - arrowSize * 1.5);
-      ctx.lineTo(centerX + arrowSize, arrowY - arrowSize * 1.5);
-      ctx.closePath();
-      ctx.fill();
-    } else {
-      // AIMING: dimmed, dashed outline
-      ctx.fillStyle = 'rgba(255, 200, 100, 0.04)';
-      ctx.fillRect(left, top, right - left, bottom - top);
-
-      ctx.strokeStyle = 'rgba(255, 180, 80, 0.3)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(centerX, top);
-      ctx.lineTo(centerX, bottom);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Label (dimmed)
-      ctx.fillStyle = 'rgba(255, 180, 80, 0.4)';
-      ctx.font = '8px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('AIM', centerX, top - 6);
-
-      // Small hollow triangle
-      const arrowY = toCanvasY(0);
-      ctx.strokeStyle = 'rgba(255, 180, 80, 0.4)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(centerX, arrowY);
-      ctx.lineTo(centerX - 4, arrowY - 6);
-      ctx.lineTo(centerX + 4, arrowY - 6);
-      ctx.closePath();
-      ctx.stroke();
-    }
+    // Pressure arrow on the rail (bigger = more pressure)
+    const arrowY = toCanvasY(0);
+    const arrowSize = 3 + p * 5;
+    ctx.beginPath();
+    ctx.moveTo(centerX, arrowY);
+    ctx.lineTo(centerX - arrowSize, arrowY - arrowSize * 1.5);
+    ctx.lineTo(centerX + arrowSize, arrowY - arrowSize * 1.5);
+    ctx.closePath();
+    if (grinding) { ctx.fillStyle = CONTACT_COLOR; ctx.fill(); }
+    else { ctx.strokeStyle = 'rgba(255, 180, 80, 0.6)'; ctx.lineWidth = 1; ctx.stroke(); }
   }
 
   /**
@@ -443,7 +545,7 @@ export class ProfileRenderer {
   ): void {
     ctx.strokeStyle = GRID_COLOR;
     ctx.lineWidth = 0.5;
-    ctx.font = '9px monospace';
+    ctx.font = `9px ${FONT}`;
     ctx.fillStyle = LABEL_COLOR;
 
     // All grid lines in one path (one stroke), labels after
@@ -470,14 +572,24 @@ export class ProfileRenderer {
     ctx.stroke();
 
     // Axis labels
-    ctx.fillStyle = '#555';
-    ctx.font = '8px monospace';
+    ctx.fillStyle = '#666';
+    ctx.font = `600 8px ${FONT}`;
     ctx.textAlign = 'center';
     const gaugeLabel = this.mirrored ? 'FIELD' : 'GAUGE';
     const fieldLabel = this.mirrored ? 'GAUGE' : 'FIELD';
-    ctx.fillText(gaugeLabel, toCanvasX(minX + 5), this.canvas.height - 4);
-    ctx.fillText(fieldLabel, toCanvasX(maxX - 5), this.canvas.height - 4);
+    const gx = toCanvasX(minX + 5), fx = toCanvasX(maxX - 5);
+    ctx.fillText(gaugeLabel, gx, this.canvas.height - 4);
+    ctx.fillText(fieldLabel, fx, this.canvas.height - 4);
+    // Remember the gap between the two labels: the bottom line (drawLabels) must fit in it
+    const lw = ctx.measureText(gaugeLabel).width / 2, rw = ctx.measureText(fieldLabel).width / 2;
+    const leftLabel = gx < fx ? [gx, lw] : [fx, rw], rightLabel = gx < fx ? [fx, rw] : [gx, lw];
+    this.bottomGap = [leftLabel[0] + leftLabel[1] + 6, rightLabel[0] - rightLabel[1] - 6];
   }
+  /**
+   * The free space on the bottom row between the GAUGE and FIELD labels
+   * (canvas x from / to). Set by drawGrid; a rough guess until it has run.
+   */
+  private bottomGap: [number, number] = [PADDING + 30, 270 - PADDING];
 
   private drawColorCodedProfile(
     ctx: CanvasRenderingContext2D,
@@ -515,7 +627,7 @@ export class ProfileRenderer {
     current: RailProfile,
     target?: TargetProfile
   ): void {
-    ctx.font = '8px sans-serif';
+    ctx.font = `8px ${FONT}`;
     ctx.textAlign = 'left';
 
     let legendY = 15;
@@ -549,16 +661,47 @@ export class ProfileRenderer {
       }
     }
 
-    ctx.fillStyle = LABEL_COLOR;
-    ctx.font = '9px monospace';
-    ctx.textAlign = 'left'; // the legend may have left this as 'right' (right rail)
-    ctx.fillText(`Metal: ${current.metalRemoved.toFixed(2)}mm`, PADDING, 13);
-    if (this.passCount > 0) {
-      ctx.fillText(`Pass: ${this.passCount}`, PADDING + 110, 13);
-    }
-    if (this.damageCount > 0) {
-      ctx.fillStyle = '#ff0066';
-      ctx.fillText(`DMG: ${this.damageCount}`, PADDING + 170, 13);
+    this.drawBottomLine(ctx, current);
+  }
+
+  /**
+   * The bottom line, between the GAUGE and FIELD labels: metal taken off,
+   * passes and over-grinds. On a small panel the full wording runs into the
+   * labels, so it tries shorter and shorter wordings (then a smaller font)
+   * until one fits in the gap.
+   */
+  private drawBottomLine(ctx: CanvasRenderingContext2D, current: RailProfile): void {
+    const mm = `${current.metalRemoved.toFixed(2)} mm`;
+    const pass = this.passCount, over = this.damageCount;
+    const sep = '  ·  ';
+    // Each wording is a list of [text, colour] pieces (over-grinds in red)
+    type Piece = [string, string];
+    const grey = LABEL_COLOR, red = getPalette().over;
+    const wordings: Piece[][] = [
+      [[`Metal ${mm}`, grey], ...(pass > 0 ? [[`${sep}Pass ${pass}`, grey] as Piece] : []), ...(over > 0 ? [[`${sep}Over-ground ${over}`, red] as Piece] : [])],
+      [[mm, grey], ...(pass > 0 ? [[`${sep}Pass ${pass}`, grey] as Piece] : []), ...(over > 0 ? [[`${sep}Over ×${over}`, red] as Piece] : [])],
+      [[mm, grey], ...(pass > 0 ? [[` · P${pass}`, grey] as Piece] : []), ...(over > 0 ? [[` · Over ×${over}`, red] as Piece] : [])],
+      over > 0 ? [[mm, grey], [` · Over ×${over}`, red]] : [[mm, grey]],
+    ];
+    const [gapL, gapR] = this.bottomGap;
+    const room = gapR - gapL;
+    const y = this.canvas.height - 4;
+    for (const size of [9, 8, 7]) {
+      ctx.font = `${size}px ${FONT}`;
+      for (const pieces of wordings) {
+        const widths = pieces.map(([t]) => ctx.measureText(t).width);
+        const total = widths.reduce((a, b) => a + b, 0);
+        if (total > room && !(size === 7 && pieces === wordings[wordings.length - 1])) continue;
+        // Fits (or it's the last resort): centre it in the gap, piece by piece
+        let x = (gapL + gapR) / 2 - total / 2;
+        ctx.textAlign = 'left';
+        pieces.forEach(([t, color], i) => {
+          ctx.fillStyle = color;
+          ctx.fillText(t, x, y);
+          x += widths[i];
+        });
+        return;
+      }
     }
   }
 }

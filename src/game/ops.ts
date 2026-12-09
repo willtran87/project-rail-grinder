@@ -96,5 +96,11 @@ export function rollFault(jobsDone: number, rand: () => number): Fault | null {
 export const SWITCH_STRIKE = { stoneLife: 35, fine: 300 };
 /** Quiet zones: at night, pressure above this near town is a noise complaint */
 export const QUIET = { pressure: 60, fine: 150 };
-/** Station platforms leave room for this much stone tilt (degrees) */
-export const PLATFORM_TILT = 18;
+/**
+ * Station platforms leave room for this much stone tilt toward the field
+ * side, where the platform edge is (degrees; the gauge side is free). Was
+ * ±18°: the play-test found damage beside a platform that no allowed angle
+ * could reach, so the section could never be finished. 30° still left
+ * damage at the field-side edge out of reach, so it's 34° (full tilt is 40°).
+ */
+export const PLATFORM_TILT = 34;

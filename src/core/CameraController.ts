@@ -19,6 +19,25 @@ type Shot = 'trackside' | 'drone' | 'wheels' | 'flyby' | 'high';
 const SHOTS: Shot[] = ['trackside', 'drone', 'wheels', 'flyby', 'high'];
 const SHOT_SECONDS = 6.5;
 
+/**
+ * Chase camera (view 1) framing, in metres relative to grinderPosition.
+ * behind: along the track (negative = behind); side: out from the track
+ * centre; height: above the rail. The camera looks at a point lookAhead
+ * along the track, lookSide across it and lookHeight above the rail.
+ * The grinding cars are at -12, 0, +12 and +24, so these frame all four
+ * with the stones and sparks in the middle of the screen.
+ */
+const CHASE = { behind: -8, side: 16, height: 2.4, lookAhead: 9, lookSide: 0, lookHeight: 1.3 };
+
+/**
+ * Keeping the chase camera out of the scenery (see keepChaseClear):
+ *   CLEARANCE  headroom it wants above the ground / a hill (m)
+ *   MAX_LIFT   a bump lower than this: just rise over it (m)
+ *   MIN_SIDE   closest it steps in toward the track (m): inside a tunnel's bore
+ *   STEP       how far it steps in per try (m)
+ */
+const CHASE_CLEAR = { CLEARANCE: 1.1, MAX_LIFT: 2, MIN_SIDE: 2.5, STEP: 1.5 };
+
 export class CameraController {
   angle: CameraAngle = 'chase';
 
@@ -77,6 +96,38 @@ export class CameraController {
   }
 
   /**
+   * How high anything solid reaches at a world spot (x, z → metres): the
+   * ground (cutting banks, hills) or a tunnel's hill. WorldBuilder sets it
+   * when it builds a world. The chase view uses it so the camera never ends
+   * up inside a bank or a hillside (it lifts a little, or steps in closer).
+   */
+  solidHeightAt: ((x: number, z: number) => number) | null = null;
+
+  /** "In the groove" wanted (0/1) and the eased amount the chase view uses */
+  private flowTarget = 0;
+  private flow = 0;
+
+  /**
+   * "In the groove" (#43): the chase camera (view 1) moves in a little
+   * closer while you're on a roll, and eases back out when it ends.
+   * Gentle on purpose; smaller still with Settings → Reduced motion.
+   */
+  setFlow(on: boolean): void {
+    this.flowTarget = on ? 1 : 0;
+  }
+
+  /**
+   * Director view (6) only: cut to the next shot right now (a set piece just
+   * started, so show it fresh). Does nothing in the other views.
+   * @returns true if it cut
+   */
+  directorCut(): boolean {
+    if (this.angle !== 'director') return false;
+    this.shotTimer = 0;
+    return true;
+  }
+
+  /**
    * Gameplay camera — call once per frame.
    * @param speed - the consist's speed (m/s): the chase view pulls back when fast
    */
@@ -92,8 +143,11 @@ export class CameraController {
     if (turn < -Math.PI) turn += Math.PI * 2;
     this.lean += (THREE.MathUtils.clamp(-turn * 0.8, -0.06, 0.06) * this.motionScale - this.lean) * Math.min(1, dt * 1.5);
     this.pullBack += (Math.min(1, Math.abs(speed) / 12) - this.pullBack) * Math.min(1, dt * 1.2);
+    // Groove tightening eases in slowly (~2 s) so it feels like a lean-in, not a jump.
+    // Reduced motion (motionScale 0.3) makes it smaller still.
+    this.flow += (this.flowTarget * this.motionScale - this.flow) * Math.min(1, dt * 0.7);
 
-    const tp = track.getTrackPoint(clamp(grinderPosition));
+    const tp =track.getTrackPoint(clamp(grinderPosition));
     const pos = this._pos;
     const look = this._look;
 
@@ -116,40 +170,57 @@ export class CameraController {
 
     switch (this.angle) {
       case 'chase': {
-        // Low 3/4 view from beside and behind the grinding cars, aimed at the
-        // rail just ahead — so you can see the stones meeting the rail and the
-        // sparks, instead of just the car roof.
-        // (further back and higher when travelling fast)
+        // Low 3/4 view from beside and behind the grinding cars. The camera
+        // stands well out to the side, about knee-to-deck height, and looks
+        // across at the grinding section — so the stone carriages under the
+        // cars and the sparks are in the middle of the frame, with the
+        // consist running diagonally away into the distance.
+        // (a little further back and higher when travelling fast)
         const back = this.pullBack;
-        const camPt = track.getTrackPoint(clamp(grinderPosition - 16 - back * 10));
-        const cx = camPt.position.x, cy = camPt.position.y, cz = camPt.position.z, rx = camPt.right.x, rz = camPt.right.z;
-        const lookPt = track.getTrackPoint(clamp(grinderPosition + 10 + back * 10));
-        pos.set(cx + rx * -(7 + back * 2), cy + 4.2 + back * 3, cz + rz * -(7 + back * 2));
-        look.copy(lookPt.position).addScaledVector(lookPt.right, -1.5);
-        look.y += 0.2;
+        // In the groove: step in a little closer and lower (see setFlow)
+        const fl = this.flow;
+        const camPt = track.getTrackPoint(clamp(grinderPosition + CHASE.behind - back * 6 + fl * 1.5));
+        const side = CHASE.side + back * 2 - fl * 2.5;
+        pos.copy(camPt.position).addScaledVector(camPt.right, -side);
+        pos.y += CHASE.height + back * 1.5 - fl * 0.3;
+        const lookPt = track.getTrackPoint(clamp(grinderPosition + CHASE.lookAhead + back * 6));
+        look.copy(lookPt.position).addScaledVector(lookPt.right, CHASE.lookSide);
+        look.y += CHASE.lookHeight;
+        // Deep cutting or tunnel hill where the camera wants to be? Lift or step in.
+        this.keepChaseClear(track, clamp, grinderPosition + CHASE.behind - back * 6 + fl * 1.5, side, speed, pos);
         break;
       }
       case 'side':
-        pos.copy(tp.position).addScaledVector(tp.right, 10);
-        pos.y += 3;
-        look.copy(tp.position);
-        look.y += 1;
+        // Square-on from beside the track, low enough to see under the decks
+        // (centred between two grinding cars, so two carriages are in view)
+        {
+          const sidePt = track.getTrackPoint(clamp(grinderPosition + 6));
+          pos.copy(sidePt.position).addScaledVector(sidePt.right, 13);
+          pos.y += 2.2;
+          look.copy(sidePt.position);
+          look.y += 1.2;
+        }
         break;
       case 'cab': {
         const ahead = track.getTrackPoint(clamp(grinderPosition + 15));
         pos.copy(tp.position).addScaledVector(tp.forward, -7);
-        pos.y += 3;
+        pos.y += 4.3; // just over the grinding cars' roofs (3.35 m) and roof gear
         look.copy(ahead.position);
         look.y += 0.5;
         break;
       }
       case 'overview': {
-        const ahead = track.getTrackPoint(clamp(grinderPosition + 15));
+        // High 3/4 "drone" view of the whole working end of the consist and
+        // the track ahead. Not straight down from 25 m any more: from that high
+        // you saw mostly dark ground at night. This sits lower and further
+        // out, so the cars, sparks, glow pools and lit rails fill the frame.
+        const ahead = track.getTrackPoint(clamp(grinderPosition + 22));
         pos.copy(tp.position)
-          .addScaledVector(tp.forward, -15)
-          .addScaledVector(tp.right, -8);
-        pos.y += 25;
+          .addScaledVector(tp.forward, -24)
+          .addScaledVector(tp.right, -15);
+        pos.y += 14;
         look.copy(ahead.position);
+        look.y += 0.5;
         break;
       }
       case 'director':
@@ -160,10 +231,15 @@ export class CameraController {
         }
         break;
       case 'grind': {
-        const grindPt = track.getTrackPoint(clamp(grinderPosition + 2));
+        // Down by the right-hand rail, just outside the car, looking back
+        // along the stones of the middle grinding car's front carriage
+        // (they sit 0.9 .. 3.3 m ahead of its centre) — sparks fly toward you.
+        const grindPt = track.getTrackPoint(clamp(grinderPosition + 4.0));
         pos.copy(grindPt.position).addScaledVector(grindPt.right, 2.5);
-        pos.y += 0.8;
-        look.copy(grindPt.position).addScaledVector(grindPt.forward, 1);
+        pos.y += 0.65;
+        const stonePt = track.getTrackPoint(clamp(grinderPosition + 0.6));
+        look.copy(stonePt.position).addScaledVector(stonePt.right, 0.7);
+        look.y += 0.3;
         break;
       }
     }
@@ -187,6 +263,56 @@ export class CameraController {
     this.camera.lookAt(this.smoothTarget);
     // Lean into the curve (not in the views that sit low by the rail)
     if (this.angle === 'chase' || this.angle === 'cab' || this.angle === 'overview') this.camera.rotateZ(this.lean);
+  }
+
+  /**
+   * Chase view: make sure the camera spot `pos` (which is `side` metres out
+   * to the left of track distance `d`) is not inside the ground or a hill.
+   *   - clear already: nothing to do
+   *   - a small bump (under MAX_LIFT): rise over it
+   *   - a bank or a tunnel hill: step in toward the track, 1.5 m at a time,
+   *     until there's room (a tunnel's bore is open, so in a tunnel the
+   *     camera ends up inside it, beside the cars)
+   *   - nowhere clear: rise over it after all
+   * It checks a few metres behind and ahead too (more when moving fast), so
+   * the camera moves aside BEFORE the grinder carries it into a hillside.
+   * The usual smoothing (the lerp in update) makes every move a glide.
+   */
+  private keepChaseClear(track: RailTrack, clamp: (d: number) => number, d: number, side: number,
+                         speed: number, pos: THREE.Vector3): void {
+    const solid = this.solidHeightAt;
+    if (!solid) return;
+    const ahead = 5 + Math.abs(speed) * 0.6;
+    /** The highest solid point near the camera spot `s` metres out (plus headroom) */
+    const needAt = (s: number): number => {
+      let top = -Infinity;
+      for (const dd of [-3, 0, ahead]) {
+        const p = track.getTrackPoint(clamp(d + dd));
+        top = Math.max(top, solid(p.position.x - p.right.x * s, p.position.z - p.right.z * s));
+      }
+      return top + CHASE_CLEAR.CLEARANCE;
+    };
+    const need = needAt(side);
+    if (need <= pos.y) return;
+    if (need - pos.y <= CHASE_CLEAR.MAX_LIFT) { pos.y = need; return; }
+    // Step in toward the track (same height above the rail). getTrackPoint
+    // hands out recycled objects, so copy what we need out of it first.
+    const camPt = track.getTrackPoint(clamp(d));
+    const cx = camPt.position.x, cy = camPt.position.y, cz = camPt.position.z;
+    const rx = camPt.right.x, ry = camPt.right.y, rz = camPt.right.z;
+    // On a banked curve "right" tilts, so a spot further out sits lower (or
+    // higher): work out the height the camera had at the rail (h0) first
+    const h0 = pos.y - cy + ry * side;
+    for (let s = side - CHASE_CLEAR.STEP; ; s -= CHASE_CLEAR.STEP) {
+      s = Math.max(s, CHASE_CLEAR.MIN_SIDE); // the last try is right at MIN_SIDE
+      const y = cy + h0 - ry * s;
+      if (needAt(s) <= y) {
+        pos.set(cx - rx * s, y, cz - rz * s);
+        return;
+      }
+      if (s === CHASE_CLEAR.MIN_SIDE) break;
+    }
+    pos.y = need; // no room anywhere: rise over it
   }
 
   // ---- Photo mode: free orbit around a point ----

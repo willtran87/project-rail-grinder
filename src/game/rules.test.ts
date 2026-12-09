@@ -98,3 +98,39 @@ describe('job-event money', () => {
     expect(EVENT_PAY.fireCloseCall).toBeGreaterThan(EVENT_PAY.fireOut);
   });
 });
+
+describe('driving assists', () => {
+  it('the autopilot slows down as it nears its stop, but never stalls short of it', async () => {
+    const { autopilotSpeed } = await import('./rules');
+    expect(autopilotSpeed(100, 30)).toBe(30);               // far away: top speed
+    expect(autopilotSpeed(5, 30)).toBeLessThan(10);         // close: slowing
+    expect(autopilotSpeed(0.01, 30)).toBeGreaterThan(0.5);  // creeps the last bit
+    expect(autopilotSpeed(-5, 30)).toBe(autopilotSpeed(5, 30)); // same backing up
+  });
+});
+
+describe('angle detents', () => {
+  it('one click on a tap, then a repeat that speeds up the longer the key is held', async () => {
+    const { detentRate, DETENT_REPEAT_DELAY, DETENT_FAST_RATE } = await import('./rules');
+    expect(detentRate(0)).toBe(0);
+    expect(detentRate(DETENT_REPEAT_DELAY / 2)).toBe(0);
+    expect(detentRate(DETENT_REPEAT_DELAY + 0.1)).toBeGreaterThan(0);
+    expect(detentRate(DETENT_REPEAT_DELAY + 0.5)).toBeGreaterThan(detentRate(DETENT_REPEAT_DELAY + 0.1));
+    expect(detentRate(5)).toBe(DETENT_FAST_RATE);
+  });
+});
+
+describe('fair fines', () => {
+  it('no fine at the very start of a job, or before the warning has been seen', async () => {
+    const { fineAllowed, JOB_START_GRACE, FINE_REACTION_SECONDS } = await import('./rules');
+    expect(fineAllowed(1.2, 10)).toBe(false);                               // the old 1.2 s fine
+    expect(fineAllowed(JOB_START_GRACE + 30, 0.5)).toBe(false);             // no time to react
+    expect(fineAllowed(JOB_START_GRACE + 30, FINE_REACTION_SECONDS)).toBe(true);
+  });
+
+  it('easier contracts give the revenue train longer countdowns', async () => {
+    const { TRAIN_WINDOW_SCALE } = await import('./rules');
+    expect(TRAIN_WINDOW_SCALE.Easy).toBeGreaterThan(TRAIN_WINDOW_SCALE.Medium);
+    expect(TRAIN_WINDOW_SCALE.Medium).toBeGreaterThanOrEqual(TRAIN_WINDOW_SCALE.Expert);
+  });
+});
