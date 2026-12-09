@@ -41,10 +41,16 @@ export class TrackMap {
       transform: translateX(-50%);
       background: rgba(0, 0, 0, 0.85);
       border: 2px solid #555;
-      pointer-events: auto; cursor: help;
+      pointer-events: auto; cursor: pointer;
       image-rendering: pixelated;
     `;
     document.body.appendChild(this.canvas);
+    // Planning (#44): click / tap a section to make it your NEXT target
+    // (session/Moments.ts decides what that means and says so on screen)
+    this.canvas.addEventListener('click', (e) => {
+      const i = this.sectionAt(e.clientX);
+      if (i >= 0) this.onChoose?.(i);
+    });
 
     // Hover a section for details (damage kind, estimated passes, accuracy)
     this.tooltip = document.createElement('div');
@@ -54,10 +60,10 @@ export class TrackMap {
     document.body.appendChild(this.tooltip);
     this.canvas.addEventListener('mousemove', (e) => {
       const r = this.canvas.getBoundingClientRect();
-      const x = (e.clientX - r.left) * (this.canvas.width / r.width);
-      const count = this.segments.length;
-      const i = Math.floor((x - 20) / ((this.canvas.width - 40) / Math.max(1, count)));
-      const html = i >= 0 && i < count && this.describe ? this.describe(i) : '';
+      const i = this.sectionAt(e.clientX);
+      const html = i >= 0 && this.describe
+        ? this.describe(i) + `<div style="color:#8ad0ff; margin-top:3px;">${i === this.chosenTarget ? 'click: clear the plan' : 'click: do this one NEXT'}</div>`
+        : '';
       if (!html) { this.tooltip.style.display = 'none'; return; }
       this.tooltip.innerHTML = html;
       this.tooltip.style.display = 'block';
@@ -75,6 +81,45 @@ export class TrackMap {
   private tooltip: HTMLElement;
   /** Game fills this in: HTML describing section i (for the hover tooltip) */
   describe: ((i: number) => string) | null = null;
+
+  // ---- Planning (#44) ----
+  /** Called when the player clicks / taps section i (session/Moments.ts) */
+  onChoose: ((i: number) => void) | null = null;
+  /**
+   * The section the player chose to do next (-1 = none: NEXT is simply the
+   * nearest unfinished section). Game.update, the NEXT flag, the prompt bar
+   * and the cruise autopilot all follow it.
+   */
+  private _chosen = -1;
+  get chosenTarget(): number { return this._chosen; }
+  set chosenTarget(i: number) {
+    if (i !== this._chosen) this.dirty = true;
+    this._chosen = i;
+  }
+  /** Per section: true = could be finished before the train, false = not, null = done / no mark */
+  private planFits: (boolean | null)[] | null = null;
+  /** Seconds until the next revenue train arrives (-1 = none), for the TRAIN label */
+  private trainEta = -1;
+  /**
+   * Planning marks (null = no train coming: no marks)
+   * @param trainSeconds - when the next revenue train arrives (s), shown on its marker
+   */
+  setPlanFits(fits: (boolean | null)[] | null, trainSeconds = -1): void {
+    const key = fits ? fits.map((f) => (f === null ? '-' : f ? '1' : '0')).join('') : '';
+    const old = this.planFits ? this.planFits.map((f) => (f === null ? '-' : f ? '1' : '0')).join('') : '';
+    if (key !== old || Math.ceil(trainSeconds) !== Math.ceil(this.trainEta)) this.dirty = true;
+    this.planFits = fits;
+    this.trainEta = trainSeconds;
+  }
+
+  /** Which section is under this screen x (clientX), or -1 */
+  private sectionAt(clientX: number): number {
+    const r = this.canvas.getBoundingClientRect();
+    const x = (clientX - r.left) * (this.canvas.width / Math.max(1, r.width));
+    const count = this.segments.length;
+    const i = Math.floor((x - 20) / ((this.canvas.width - 40) / Math.max(1, count)));
+    return i >= 0 && i < count ? i : -1;
+  }
 
   /** Initialize with segment count */
   init(segmentCount: number): void {
@@ -124,6 +169,21 @@ export class TrackMap {
   /** Revenue train position (0-1 along track, -1 if not active) */
   private revenueTrainT: number = -1;
   setRevenueTrainPosition(t: number): void { this.revenueTrainT = t; }
+
+  /**
+   * The NEXT train, before its countdown starts: seconds until it's
+   * scheduled (-1 = none). Drawn as a dim marker at the far end of the map,
+   * so the player sees it coming before the countdown matters.
+   */
+  private scheduledTrainIn = -1;
+  setScheduledTrain(seconds: number): void {
+    if (Math.ceil(seconds) !== Math.ceil(this.scheduledTrainIn)) this.dirty = true;
+    this.scheduledTrainIn = seconds;
+  }
+  /** Seconds until the scheduled (not yet counting down) train, or null if none */
+  get scheduledSeconds(): number | null {
+    return this.scheduledTrainIn >= 0 ? this.scheduledTrainIn : null;
+  }
 
   /** Your best run's position (0..1), or -1 for none — drawn as a pale marker to race */
   private ghostT = -1;
@@ -246,9 +306,18 @@ export class TrackMap {
         ctx.textAlign = 'center';
       }
 
-      // Segment number
-      ctx.fillStyle = '#666';
-      ctx.font = '6px monospace';
+      // Planning (#44): the section you chose to do next gets a bright frame
+      if (i === this._chosen && !seg.completed) {
+        ctx.strokeStyle = '#8ad0ff';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 0.5, trackY - barH / 2 - 1.5, segW - 1, barH + 3);
+      }
+
+      // Segment number: green = could be finished before the next revenue
+      // train arrives (from here), red = probably not (only while a train is due)
+      const fit = this.planFits?.[i];
+      ctx.fillStyle = fit === true ? '#6fdc7a' : fit === false ? '#ff7a6a' : '#666';
+      ctx.font = fit === undefined || fit === null ? '6px monospace' : 'bold 6px monospace';
       ctx.textAlign = 'center';
       ctx.fillText(`${i + 1}`, x + segW / 2, trackY + barH / 2 + 8);
     }
@@ -266,7 +335,7 @@ export class TrackMap {
 
     // Grinder label
     ctx.fillStyle = '#ffaa00';
-    ctx.font = '7px "Press Start 2P", monospace';
+    ctx.font = '700 8px Inter, sans-serif'; // one font for the whole UI (#23)
     ctx.textAlign = 'center';
     ctx.fillText('GRINDER', grinderX, trackY - barH / 2 - 11);
 
@@ -285,7 +354,7 @@ export class TrackMap {
         ctx.fill();
         ctx.font = '6px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('NEXT', ntX, trackY + barH / 2 + 17);
+        ctx.fillText(this.nextTarget === this._chosen ? 'PLAN' : 'NEXT', ntX, trackY + barH / 2 + 17);
       }
     }
 
@@ -330,7 +399,23 @@ export class TrackMap {
       ctx.fillStyle = '#ff4444';
       ctx.font = '6px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('TRAIN', rtX, trackY - barH / 2 - 12);
+      // With its arrival time, so "fix 3 and 7 before the 2:40 train" is a plan you can read
+      const eta = this.trainEta >= 0 ? ` ${Math.floor(Math.ceil(this.trainEta) / 60)}:${String(Math.ceil(this.trainEta) % 60).padStart(2, '0')}` : '';
+      ctx.fillText(`TRAIN${eta}`, rtX, trackY - barH / 2 - 12);
+    } else if (this.scheduledTrainIn >= 0) {
+      // Next train scheduled but not on its way yet: a dim marker at the far end
+      const rtX = padding + trackW;
+      ctx.fillStyle = 'rgba(255, 140, 120, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(rtX - 6, trackY);
+      ctx.lineTo(rtX + 4, trackY - 6);
+      ctx.lineTo(rtX + 4, trackY + 6);
+      ctx.closePath();
+      ctx.fill();
+      const secs = Math.ceil(this.scheduledTrainIn);
+      ctx.font = '6px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`NEXT TRAIN ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, rtX - 10, trackY - barH / 2 - 12);
     }
   }
 

@@ -43,7 +43,23 @@ const BLOOM_LEVELS = 3;
  *   gain  = colour multiplied into highlights (e.g. warm gold at dusk)
  *   saturation / contrast = overall punch
  * DayNightCycle changes these per time of day.
+ *
+ * Then the pixel-art "palette" step (one art direction for every route):
+ *   split tone  shadows lean toward one hue, highlights toward another, per
+ *               route (cool blue shade + wheat gold on the prairie, …)
+ *   palette     each colour channel is snapped to PALETTE_LEVELS steps, with
+ *               ordered (Bayer 4×4) dithering between steps. Gradients like
+ *               the sky become the classic dithered pixel-art bands. The dither
+ *               pattern is fixed to the game pixels, so it never flickers.
+ *
+ * Livery lock: the grinder's safety-yellow paint must look the same on every
+ * route at every time of day. Cool sky light + a teal coast palette turned it
+ * olive green (yellow + a bit of blue-green = khaki). So before grading we
+ * note which pixels are strongly saturated yellow (see liveryMask), and after
+ * grading we put those pixels back onto the safety-yellow hue, keeping only
+ * the brightness the grade gave them (night still darkens the paint).
  */
+const PALETTE_LEVELS = 40;
 const OUTPUT_VERTEX = /* glsl */ `
   varying vec2 vUv;
   void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }
@@ -54,6 +70,11 @@ const OUTPUT_FRAGMENT = /* glsl */ `
   uniform vec3 uGain;
   uniform float uSaturation;
   uniform float uContrast;
+  uniform vec3 uShadowTint;  // hue offset for shadows (per route)
+  uniform vec3 uHighTint;    // hue offset for highlights
+  uniform float uDither;     // 0 = off, 1 = palette + dithering
+  uniform float uLiveryLift; // 0..1: brighten the yellow paint's shaded side (1 by day, 0 at night)
+  uniform vec2 uLowRes;      // size of the low-res scene in game pixels
   // Screen effects (see ScreenFx): heat haze, lightning, sun shafts
   uniform float uTime;
   uniform float uAspect;
@@ -62,6 +83,32 @@ const OUTPUT_FRAGMENT = /* glsl */ `
   uniform vec3 uShaft;       // xy: sun (uv), z: strength
   uniform vec3 uShaftColor;
   varying vec2 vUv;
+  // 4×4 ordered-dither threshold for a game pixel (0..1)
+  float bayer4(vec2 p) {
+    int x = int(mod(p.x, 4.0));
+    int y = int(mod(p.y, 4.0));
+    int i = x + y * 4;
+    float m[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    return (m[i] + 0.5) / 16.0;
+  }
+  // Hue (0..1), saturation, value of an RGB colour (standard compact version)
+  vec3 rgb2hsv(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+  }
+  // 0..1: how much this pixel looks like the yellow livery. Hue between
+  // ~42° (amber) and ~78° (olive, what the paint drifts to in blue shade),
+  // strongly saturated (so sand, wheat and dry grass are left alone).
+  float liveryMask(vec3 c) {
+    vec3 h = rgb2hsv(c);
+    float deg = h.x * 360.0;
+    return smoothstep(40.0, 46.0, deg) * (1.0 - smoothstep(74.0, 82.0, deg))
+         * smoothstep(0.62, 0.8, h.y) * smoothstep(0.04, 0.12, h.z);
+  }
   void main() {
     vec2 uv = vUv;
     // Heat haze: wobble the picture just above the hot stones
@@ -92,10 +139,31 @@ const OUTPUT_FRAGMENT = /* glsl */ `
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     vec3 c = gl_FragColor.rgb;
+    float livery = liveryMask(clamp(c, 0.0, 1.0)); // measured before grading
     c = c * uGain + uLift * (1.0 - c);
     float luma = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(luma), c, uSaturation);
     c = (c - 0.5) * uContrast + 0.5;
+    // Split tone: tint shadows and highlights toward the route's palette
+    float l = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+    c += uShadowTint * (1.0 - l) * (1.0 - l) * 0.3 + uHighTint * l * l * 0.12;
+    c = clamp(c, 0.0, 1.0);
+    // Livery lock (see the note above PALETTE_LEVELS): rebuild yellow paint
+    // as clean safety yellow at the graded brightness. By day the shaded
+    // side is brightened with a soft curve (0.2 → 0.5, 0.5 → 0.8, 1 stays 1)
+    // so it reads as yellow, not mustard; at night it is left dark.
+    if (livery > 0.0) {
+      float v = max(c.r, max(c.g, c.b));
+      v = mix(v, v / (v + 0.3) * 1.3, uLiveryLift);
+      vec3 safety = vec3(1.0, 0.84, 0.06) * v;
+      c = mix(c, safety, livery);
+    }
+    // Limited palette with ordered dithering (in game pixels)
+    if (uDither > 0.0) {
+      float levels = ${PALETTE_LEVELS}.0;
+      float t = bayer4(floor(vUv * uLowRes)) - 0.5;
+      c = mix(c, floor(c * levels + 0.5 + t) / levels, uDither);
+    }
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
   }
 `;
@@ -106,6 +174,13 @@ export interface GradeUniforms {
   uGain: { value: THREE.Color };
   uSaturation: { value: number };
   uContrast: { value: number };
+  /** Per-route palette: hue offsets for shadows / highlights (set by DayNightCycle) */
+  uShadowTint: { value: THREE.Color };
+  uHighTint: { value: THREE.Color };
+  /** Palette snapping + ordered dithering strength, 0..1 */
+  uDither: { value: number };
+  /** 0..1: how much to brighten the shaded side of the yellow livery (DayNightCycle: 1 by day) */
+  uLiveryLift: { value: number };
 }
 
 /** Screen-space effects in the output pass (set each frame by Game) */
@@ -171,6 +246,8 @@ export class Engine {
   readonly grade: GradeUniforms;
 
   private updateCallbacks: Array<(dt: number) => void> = [];
+  /** Size of the low-res target, for the dither pattern (kept in step on resize) */
+  private readonly lowRes = { value: new THREE.Vector2(1, 1) };
   private resizeHandler: () => void;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -238,6 +315,7 @@ export class Engine {
 
     // Bloom runs at the same low resolution, so the glow stays pixel-art chunky.
     // threshold: only linear brightness above ~0.9 glows (sparks, sun, lamps)
+    this.lowRes.value.set(lowW, lowH);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(lowW, lowH), 0.4, 0.5, 0.9);
     this.trimBloomLevels();
 
@@ -250,9 +328,13 @@ export class Engine {
       uGain: { value: new THREE.Color(1, 1, 1) },
       uSaturation: { value: 1 },
       uContrast: { value: 1 },
+      uShadowTint: { value: new THREE.Color(0, 0, 0) },
+      uHighTint: { value: new THREE.Color(0, 0, 0) },
+      uDither: { value: 1 },
+      uLiveryLift: { value: 1 },
     };
     const quadMat = new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: this.renderTarget.texture }, ...this.grade, ...this.fx },
+      uniforms: { tDiffuse: { value: this.renderTarget.texture }, uLowRes: this.lowRes, ...this.grade, ...this.fx },
       vertexShader: OUTPUT_VERTEX,
       fragmentShader: OUTPUT_FRAGMENT,
       depthTest: false,
@@ -503,6 +585,7 @@ export class Engine {
     const lowH = Math.floor(h / scale);
     this.renderTarget.setSize(lowW, lowH);
     this.bloom.setSize(lowW, lowH);
+    this.lowRes.value.set(lowW, lowH);
   }
 
   dispose(): void {

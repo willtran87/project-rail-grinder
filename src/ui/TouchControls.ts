@@ -1,29 +1,56 @@
 /**
  * TouchControls - On-screen controls for phones and tablets.
  *
- *   left stick   left stone: ←/→ angle, ↑/↓ pressure
- *   right stick  right stone: ←/→ angle, ↑/↓ pressure
- *   buttons      GRIND (toggle), ▲ / ▼ drive, ⏩ fast travel, 🎥 camera, ❚❚ pause
+ *   left stick    left stone:  ◀▶ angle, ▲▼ pressure      (bottom-left corner)
+ *   right stick   right stone: ◀▶ angle, ▲▼ pressure      (bottom-right corner)
+ *   ▲ ▼ ≫        drive forward / back, fast travel        (above the left stick)
+ *   GRIND         stones down / up (a toggle)              (above the right stick)
+ *   🎥 ❚❚         next camera, pause                       (top right)
  *
  * Everything becomes "virtual keys" in the InputManager, exactly like the
  * gamepad, so the game reads touch the same way it reads the keyboard.
- * Only shown on touch screens (coarse pointer).
+ * Actions that are only needed now and then (spray a fire, change stones,
+ * cruise, back up …) have no fixed button: the prompt bar turns into a
+ * tappable button for them exactly when they're useful (ui/PromptBar.ts).
+ *
+ * Only made on touch screens. It also adds `touch-ui` to <body>, and the
+ * "TOUCH SCREENS" styles at the end of index.html use that to place these
+ * controls and fit the rest of the HUD around them (phones in landscape
+ * and portrait).
+ *
+ * Why the controls used to be missing on phones: the profile panels and the
+ * track map were wider than a phone screen, so the mobile browser widened
+ * the page to fit them, and controls pinned to the bottom / right of that
+ * wider page ended up outside the visible screen. The phone styles now keep
+ * every HUD piece inside the screen.
  */
 
 import type { InputManager } from '../core/InputManager';
+import { getSettings } from '../core/settings';
 
-const STICK = 120; // px
+/** Is this a touch screen? (a finger is the main pointer, not a mouse) */
+export function isTouchScreen(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches === true;
+  return coarse && ('ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0);
+}
 
 export class TouchControls {
   readonly enabled: boolean;
   private root: HTMLElement | null = null;
-  private grindOn = false;
+  private grindBtn: HTMLElement | null = null;
+  /** Hold-to-grind setting: is our GRIND button holding the stones down? */
+  private grindHeld = false;
   private shown = false;
+  private lastGrinding = false;
 
   constructor(private input: InputManager) {
-    this.enabled = typeof window !== 'undefined' && 'ontouchstart' in window
-      && window.matchMedia?.('(pointer: coarse)').matches === true;
-    if (this.enabled) this.build();
+    this.enabled = isTouchScreen();
+    if (!this.enabled) return;
+    document.body.classList.add('touch-ui');
+    // Prompts and hints use the on-screen labels from the start (no keyboard here)
+    input.lastDevice = 'touch';
+    this.build();
   }
 
   /** Show only during play */
@@ -31,44 +58,75 @@ export class TouchControls {
     if (!this.root || on === this.shown) return;
     this.shown = on;
     this.root.style.display = on ? 'block' : 'none';
+    // Leaving play (pause, results): let go of the stones
+    if (!on && this.grindHeld) { this.grindHeld = false; this.input.setTouchKey(' ', false); }
+  }
+
+  /**
+   * Every frame (Game.update): light the GRIND button while the stones are
+   * really down. (The game can lift them by itself, e.g. over a switch.)
+   */
+  syncGrinding(grinding: boolean): void {
+    if (!this.grindBtn || grinding === this.lastGrinding) return;
+    this.lastGrinding = grinding;
+    this.grindBtn.classList.toggle('on', grinding);
   }
 
   private build(): void {
     const root = document.createElement('div');
     root.id = 'touch-controls';
-    root.style.cssText = 'position: fixed; inset: 0; z-index: 30; pointer-events: none; display: none; touch-action: none;';
-    root.appendChild(this.stick('left', { x: ['q', 'e'], y: ['d', 'a'] }));
-    root.appendChild(this.stick('right', { x: ['u', 'o'], y: ['l', 'j'] }));
-    const col = document.createElement('div');
-    col.style.cssText = 'position: absolute; right: 12px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 10px; pointer-events: auto;';
-    col.appendChild(this.button('GRIND', () => { this.grindOn = !this.grindOn; this.input.setTouchKey(' ', this.grindOn); return this.grindOn; }, true));
-    col.appendChild(this.holdButton('▲', 'w'));
-    col.appendChild(this.holdButton('▼', 's'));
-    col.appendChild(this.holdButton('⏩', 'shift'));
-    col.appendChild(this.tapButton('🎥', 'camnext'));
-    col.appendChild(this.tapButton('❚❚', 'escape'));
-    root.appendChild(col);
+    root.appendChild(this.stick('tc-left', 'LEFT STONE', { x: ['q', 'e'], y: ['d', 'a'] }));
+    root.appendChild(this.stick('tc-right', 'RIGHT STONE', { x: ['u', 'o'], y: ['l', 'j'] }));
+
+    const drive = this.group('tc-drive');
+    drive.appendChild(this.holdButton('▲', 'w', 'Drive forward'));
+    drive.appendChild(this.holdButton('▼', 's', 'Drive back'));
+    // (≫ rather than the ⏩ emoji, which phones draw as a coloured picture)
+    drive.appendChild(this.holdButton('≫', 'shift', 'Fast travel'));
+    root.appendChild(drive);
+
+    const grind = this.group('tc-grind-wrap');
+    this.grindBtn = this.grindButton();
+    grind.appendChild(this.grindBtn);
+    root.appendChild(grind);
+
+    const sys = this.group('tc-sys');
+    sys.appendChild(this.tapButton('🎥', 'camnext', 'Next camera'));
+    sys.appendChild(this.tapButton('❚❚', 'escape', 'Pause'));
+    root.appendChild(sys);
+
     document.body.appendChild(root);
     this.root = root;
   }
 
-  private baseButton(label: string): HTMLButtonElement {
+  /** A box that places a few buttons together (positions: index.html) */
+  private group(cls: string): HTMLElement {
+    const g = document.createElement('div');
+    g.className = `tc-group ${cls}`;
+    return g;
+  }
+
+  private baseButton(label: string, title: string): HTMLButtonElement {
     const b = document.createElement('button');
+    b.className = 'tc-btn';
     b.textContent = label;
-    b.style.cssText = `width: 64px; height: 48px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.3);
-      background: rgba(16,19,28,0.6); color: #fff; font: 600 13px var(--ui-font, sans-serif); touch-action: none;`;
+    b.setAttribute('aria-label', title);
     return b;
   }
 
-  private holdButton(label: string, key: string): HTMLElement {
-    const b = this.baseButton(label);
-    b.addEventListener('pointerdown', (e) => { e.preventDefault(); this.input.setTouchKey(key, true); });
-    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, () => this.input.setTouchKey(key, false));
+  /** Held down while the finger is on it (driving, fast travel) */
+  private holdButton(label: string, key: string, title: string): HTMLElement {
+    const b = this.baseButton(label, title);
+    b.addEventListener('pointerdown', (e) => { e.preventDefault(); this.input.setTouchKey(key, true); b.classList.add('on'); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
+      b.addEventListener(ev, () => { this.input.setTouchKey(key, false); b.classList.remove('on'); });
+    }
     return b;
   }
 
-  private tapButton(label: string, key: string): HTMLElement {
-    const b = this.baseButton(label);
+  /** One quick press (camera, pause) */
+  private tapButton(label: string, key: string, title: string): HTMLElement {
+    const b = this.baseButton(label, title);
     b.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       this.input.setTouchKey(key, true);
@@ -77,56 +135,68 @@ export class TouchControls {
     return b;
   }
 
-  private button(label: string, onTap: () => boolean, accent = false): HTMLElement {
-    const b = this.baseButton(label);
-    if (accent) b.style.background = 'rgba(232,160,32,0.7)';
+  /**
+   * GRIND is a toggle on touch screens, because both thumbs are busy on the sticks.
+   *  - "Hold to grind" setting: the button holds the grind key down for you
+   *    until you tap it again.
+   *  - "Press to toggle" setting: the game already toggles on each press,
+   *    so the button just sends one press.
+   */
+  private grindButton(): HTMLElement {
+    const b = this.baseButton('GRIND', 'Grind on / off');
+    b.classList.add('tc-grind');
     b.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      const on = onTap();
-      b.style.background = on ? 'rgba(255,90,20,0.85)' : 'rgba(232,160,32,0.7)';
+      if (getSettings().grindMode === 'toggle') {
+        this.input.setTouchKey(' ', true);
+        setTimeout(() => this.input.setTouchKey(' ', false), 80);
+        return;
+      }
+      // Hold setting. If the game lifted the stones by itself while we were
+      // "holding", this tap lowers them again (instead of seeming to do nothing)
+      this.grindHeld = !(this.grindHeld && this.lastGrinding);
+      this.input.setTouchKey(' ', false);
+      if (this.grindHeld) this.input.setTouchKey(' ', true);
     });
     return b;
   }
 
   /** A thumb stick: drag from its centre; past a dead zone it holds the matching keys */
-  private stick(side: 'left' | 'right', keys: { x: [string, string]; y: [string, string] }): HTMLElement {
+  private stick(cls: string, label: string, keys: { x: [string, string]; y: [string, string] }): HTMLElement {
     const base = document.createElement('div');
-    base.style.cssText = `position: absolute; bottom: 24px; ${side === 'left' ? 'left' : 'right'}: ${side === 'left' ? 24 : 100}px;
-      width: ${STICK}px; height: ${STICK}px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.25);
-      background: rgba(16,19,28,0.35); pointer-events: auto; touch-action: none;`;
+    base.className = `tc-stick ${cls}`;
     const knob = document.createElement('div');
-    knob.style.cssText = `position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px;
-      border-radius: 50%; background: rgba(232,160,32,0.6);`;
+    knob.className = 'tc-knob';
     base.appendChild(knob);
-    const label = document.createElement('div');
-    label.textContent = side === 'left' ? 'LEFT STONE' : 'RIGHT STONE';
-    label.style.cssText = 'position: absolute; top: -18px; width: 100%; text-align: center; font: 600 9px var(--ui-font, sans-serif); color: #ccc; letter-spacing: 1px;';
-    base.appendChild(label);
+    const name = document.createElement('div');
+    name.className = 'tc-stick-label';
+    name.textContent = label;
+    base.appendChild(name);
     let id = -1;
-    const set = (dx: number, dy: number) => {
-      const r = STICK / 2;
-      const len = Math.min(r, Math.hypot(dx, dy));
-      const a = Math.atan2(dy, dx);
-      const x = Math.cos(a) * len, y = Math.sin(a) * len;
-      knob.style.transform = `translate(${x}px, ${y}px)`;
-      const dz = r * 0.3;
-      this.input.setTouchKey(keys.x[0], x < -dz);
-      this.input.setTouchKey(keys.x[1], x > dz);
-      this.input.setTouchKey(keys.y[0], y < -dz); // up
-      this.input.setTouchKey(keys.y[1], y > dz);  // down
+    /** dx, dy: finger offset from the centre (px); radius: the stick's radius (px) */
+    const set = (dx: number, dy: number, radius: number) => {
+      const len = Math.hypot(dx, dy);
+      const k = len > radius ? radius / len : 1; // the knob stays inside the ring
+      knob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+      const dead = radius * 0.3;
+      this.input.setTouchKey(keys.x[0], dx < -dead);
+      this.input.setTouchKey(keys.x[1], dx > dead);
+      this.input.setTouchKey(keys.y[0], dy < -dead); // up
+      this.input.setTouchKey(keys.y[1], dy > dead);  // down
+    };
+    // The stick's size comes from CSS (smaller on phones), so measure it each time
+    const move = (e: PointerEvent) => {
+      const r = base.getBoundingClientRect();
+      set(e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2, r.width / 2);
     };
     base.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       id = e.pointerId;
       base.setPointerCapture(e.pointerId);
-      const rect = base.getBoundingClientRect();
-      set(e.clientX - rect.left - STICK / 2, e.clientY - rect.top - STICK / 2);
+      move(e);
     });
-    base.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== id) return;
-      const rect = base.getBoundingClientRect();
-      set(e.clientX - rect.left - STICK / 2, e.clientY - rect.top - STICK / 2);
-    });
-    const end = () => { id = -1; set(0, 0); };
+    base.addEventListener('pointermove', (e) => { if (e.pointerId === id) move(e); });
+    const end = () => { id = -1; set(0, 0, 1); };
     base.addEventListener('pointerup', end);
     base.addEventListener('pointercancel', end);
     return base;

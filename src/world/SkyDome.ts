@@ -66,7 +66,7 @@ const fragmentShader = /* glsl */ `
       float r = hash(cell);
       if (r > 0.9965) {
         float twinkle = 0.6 + 0.4 * sin(uTime * (1.0 + r * 4.0) + r * 50.0);
-        sky += vec3(0.9, 0.95, 1.0) * twinkle * uStars * smoothstep(0.0, 0.25, h) * 1.5;
+        sky += vec3(0.9, 0.95, 1.0) * twinkle * uStars * smoothstep(0.0, 0.25, h) * 0.75; // (below the bloom threshold: crisp single-pixel stars)
       }
     }
 

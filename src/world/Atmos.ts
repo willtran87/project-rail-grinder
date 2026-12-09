@@ -15,6 +15,7 @@
  */
 
 import * as THREE from 'three';
+import { groundHeightAt, FORMATION_LEFT, FORMATION_RIGHT } from './Terrain';
 import type { RailTrack } from '../rail/RailTrack';
 import type { Region } from '../types/rail';
 
@@ -88,9 +89,10 @@ export class Atmos {
       const d = Math.random() * track.totalLength;
       const tp = track.getTrackPoint(d);
       const side = Math.random() < 0.5 ? -1 : 1;
-      // just off the ballast toe, where water collects (the shoulder itself drains)
-      const p = tp.position.clone().addScaledVector(tp.right, side * (3.3 + Math.random() * 1.6));
-      p.y = -0.57;
+      // in the drainage ditches either side of the formation, where water collects
+      const ditch = side < 0 ? FORMATION_LEFT + 2.0 : FORMATION_RIGHT + 2.0;
+      const p = tp.position.clone().addScaledVector(tp.right, side * (ditch + (Math.random() - 0.5) * 0.8));
+      p.y = groundHeightAt(p.x, p.z) + 0.03;
       this.s.set(0.6 + Math.random() * 1.2, 1, 0.4 + Math.random() * 0.8);
       this.e.set(0, Math.random() * Math.PI, 0);
       this.m.compose(p, this.q.setFromEuler(this.e), this.s);
@@ -118,7 +120,8 @@ export class Atmos {
       const r = Math.pow(Math.random(), 1.6) * 90;
       const a = Math.random() * Math.PI * 2;
       tpos[i * 3] = centre.x + Math.cos(a) * r;
-      tpos[i * 3 + 1] = -0.5 + Math.random() * (r < 25 ? 6 : 2);
+      // sit on the hills (world/Terrain.ts), not inside them
+      tpos[i * 3 + 1] = groundHeightAt(tpos[i * 3], centre.z + Math.sin(a) * r * 0.6) + 0.1 + Math.random() * (r < 25 ? 6 : 2);
       tpos[i * 3 + 2] = centre.z + Math.sin(a) * r * 0.6;
       const warm = Math.random();
       tcol[i * 3] = 2.2; tcol[i * 3 + 1] = 1.4 + warm * 0.6; tcol[i * 3 + 2] = 0.6 + warm * 0.8; // > 1: glows
@@ -149,7 +152,7 @@ export class Atmos {
       for (let i = 0; i < FROST; i++) {
         const tp = track.getTrackPoint(Math.random() * track.totalLength);
         const p = tp.position.clone().addScaledVector(tp.right, (Math.random() < 0.5 ? -1 : 1) * (3 + Math.random() * 16));
-        fp[i * 3] = p.x; fp[i * 3 + 1] = -0.55; fp[i * 3 + 2] = p.z;
+        fp[i * 3] = p.x; fp[i * 3 + 1] = groundHeightAt(p.x, p.z) + 0.05; fp[i * 3 + 2] = p.z;
       }
       const fg = new THREE.BufferGeometry();
       fg.setAttribute('position', new THREE.BufferAttribute(fp, 3));

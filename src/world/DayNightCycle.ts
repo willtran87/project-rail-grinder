@@ -21,6 +21,7 @@ import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPas
 import { SkyDome } from './SkyDome';
 import type { GradeUniforms } from '../core/Engine';
 import type { Region } from '../types/rail';
+import { registerGroundMesh, worldGround } from './Terrain';
 
 interface TimePreset {
   name: string;
@@ -49,6 +50,8 @@ interface TimePreset {
   saturation: number;
   contrast: number;
   bloomStrength: number;
+  /** Soft fill light from the side opposite the sun (keeps shadow sides readable) */
+  fillIntensity: number;
 }
 
 const c = (hex: number) => new THREE.Color(hex);
@@ -58,47 +61,53 @@ const PRESETS: Record<string, TimePreset> = {
     name: 'DAWN',
     zenithColor: c(0x3a5f8f), horizonColor: c(0xe8c898), skySunColor: c(0xffb070),
     sunSize: 0.9990, sunGlow: 0.7, stars: 0,
-    fogNear: 40, fogFar: 220,
-    sunColor: c(0xffaa66), sunIntensity: 0.9, sunDirection: new THREE.Vector3(-0.8, 0.18, 0.55),
-    ambientSkyColor: c(0x8cb4c8), ambientGroundColor: c(0x6b5530), ambientIntensity: 1.0,
+    // Dawn keeps its morning haze
+    fogNear: 45, fogFar: 260,
+    sunColor: c(0xffaa66), sunIntensity: 1.0, sunDirection: new THREE.Vector3(-0.8, 0.18, 0.55),
+    ambientSkyColor: c(0x8cb4c8), ambientGroundColor: c(0x6b5530), ambientIntensity: 1.1,
     exposure: 1.25, groundColor: c(0xc8a050),
-    gradeLift: c(0x05030c), gradeGain: c(0xfff4e6), saturation: 1.05, contrast: 1.03,
-    bloomStrength: 0.5,
+    gradeLift: c(0x0a0814), gradeGain: c(0xfff4e6), saturation: 1.05, contrast: 1.02,
+    bloomStrength: 0.5, fillIntensity: 0.35,
   },
   day: {
     name: 'DAY',
-    zenithColor: c(0x1f66c8), horizonColor: c(0xbfe4f4), skySunColor: c(0xfff4e0),
-    sunSize: 0.9993, sunGlow: 0.35, stars: 0,
-    fogNear: 80, fogFar: 380,
-    sunColor: c(0xfff8f0), sunIntensity: 1.4, sunDirection: new THREE.Vector3(0.4, 0.8, 0.3),
-    ambientSkyColor: c(0x88aadd), ambientGroundColor: c(0x667755), ambientIntensity: 1.0,
-    exposure: 1.35, groundColor: c(0x4a7a3a),
-    gradeLift: c(0x000004), gradeGain: c(0xfffcf6), saturation: 1.08, contrast: 1.04,
-    bloomStrength: 0.3,
+    // A clear blue sky: deep overhead, pale toward the horizon, a warm sun.
+    // Fog is thin by day (it only softens the far distance)
+    zenithColor: c(0x0f4cc0), horizonColor: c(0x8cc2ea), skySunColor: c(0xffeccc),
+    sunSize: 0.9993, sunGlow: 0.45, stars: 0,
+    fogNear: 170, fogFar: 760,
+    sunColor: c(0xfff0d8), sunIntensity: 1.55, sunDirection: new THREE.Vector3(0.4, 0.8, 0.3),
+    ambientSkyColor: c(0x94b4e4), ambientGroundColor: c(0x6a7a50), ambientIntensity: 1.0,
+    exposure: 1.25, groundColor: c(0x5e8e44),
+    gradeLift: c(0x000006), gradeGain: c(0xfffefa), saturation: 1.12, contrast: 1.05,
+    bloomStrength: 0.3, fillIntensity: 0.2,
   },
   dusk: {
     name: 'DUSK',
     // Softer than before: indigo overhead fading to amber at the horizon
     zenithColor: c(0x2b2350), horizonColor: c(0xe89a62), skySunColor: c(0xff7a40),
     sunSize: 0.9986, sunGlow: 0.9, stars: 0,
-    fogNear: 30, fogFar: 200,
-    sunColor: c(0xff7a45), sunIntensity: 1.3, sunDirection: new THREE.Vector3(0.9, 0.16, -0.35),
-    ambientSkyColor: c(0xb48aa8), ambientGroundColor: c(0x6a4428), ambientIntensity: 1.25,
-    exposure: 1.3, groundColor: c(0xa8784c),
-    gradeLift: c(0x0a020e), gradeGain: c(0xfff0dc), saturation: 1.1, contrast: 1.05,
-    bloomStrength: 0.6,
+    fogNear: 40, fogFar: 280,
+    // Low warm sun as a rim light; a strong cool fill from the sky keeps the
+    // shadow side (often the side the camera sees) from crushing to black
+    sunColor: c(0xff7a45), sunIntensity: 1.4, sunDirection: new THREE.Vector3(0.9, 0.16, -0.35),
+    ambientSkyColor: c(0xb89ac4), ambientGroundColor: c(0x7a5236), ambientIntensity: 1.7,
+    exposure: 1.35, groundColor: c(0xa8784c),
+    gradeLift: c(0x1c1226), gradeGain: c(0xfff0dc), saturation: 1.08, contrast: 1.0,
+    bloomStrength: 0.6, fillIntensity: 0.75,
   },
   night: {
     name: 'NIGHT',
-    zenithColor: c(0x050818), horizonColor: c(0x141c34), skySunColor: c(0xc8d4ff), // moon
-    sunSize: 0.9995, sunGlow: 0.25, stars: 1,
-    fogNear: 20, fogFar: 140,
-    // Moonlit rather than pitch black: you should still make out the scenery
-    sunColor: c(0x7090d0), sunIntensity: 0.5, sunDirection: new THREE.Vector3(-0.5, 0.65, 0.35),
-    ambientSkyColor: c(0x34477a), ambientGroundColor: c(0x18222e), ambientIntensity: 0.6,
-    exposure: 1.3, groundColor: c(0x2a4836),
-    gradeLift: c(0x0a1428), gradeGain: c(0xeaf2ff), saturation: 0.92, contrast: 1.0,
-    bloomStrength: 0.85,
+    // Blue and readable, not black: a bright moon, a strong cool sky fill and
+    // a lifted shadow floor. Darkness is a mood here, never a visibility problem.
+    zenithColor: c(0x08122e), horizonColor: c(0x26395f), skySunColor: c(0xdce6ff), // moon
+    sunSize: 0.9994, sunGlow: 0.4, stars: 1,
+    fogNear: 30, fogFar: 300,
+    sunColor: c(0x8eaaf0), sunIntensity: 1.0, sunDirection: new THREE.Vector3(-0.5, 0.65, 0.35),
+    ambientSkyColor: c(0x4e6cb4), ambientGroundColor: c(0x26344e), ambientIntensity: 1.7,
+    exposure: 1.5, groundColor: c(0x3a5a6a),
+    gradeLift: c(0x122848), gradeGain: c(0xe4eeff), saturation: 0.95, contrast: 0.98,
+    bloomStrength: 0.85, fillIntensity: 0.55,
   },
 };
 
@@ -140,14 +149,57 @@ export interface PostFX {
 /** Per-region colour grade, multiplied onto the time-of-day grade (see applyRegionLook) */
 const REGION_LOOK: Record<Region,
   { gain: [number, number, number]; lift: [number, number, number]; saturation: number; contrast: number; night?: [number, number, number] }> = {
-  prairie: { gain: [1.05, 1.0, 0.9], lift: [0.008, 0.004, 0], saturation: 1.08, contrast: 1.0 },
+  prairie: { gain: [1.02, 1.0, 0.98], lift: [0.006, 0.004, 0], saturation: 1.06, contrast: 1.0 },
   mountain: { gain: [0.94, 0.99, 1.07], lift: [0, 0.004, 0.016], saturation: 0.94, contrast: 1.04 },
   city: { gain: [1.0, 0.98, 0.96], lift: [0.004, 0.002, 0], saturation: 0.97, contrast: 1.06, night: [1.14, 0.96, 0.72] },
   coast: { gain: [0.97, 1.02, 1.04], lift: [0, 0.006, 0.01], saturation: 1.05, contrast: 1.0 },
-  desert: { gain: [1.09, 0.99, 0.84], lift: [0.012, 0.006, 0], saturation: 1.1, contrast: 1.04 },
+  desert: { gain: [1.05, 1.0, 0.94], lift: [0.012, 0.006, 0], saturation: 1.1, contrast: 1.04 },
   forest: { gain: [0.94, 1.03, 0.98], lift: [0, 0.006, 0.004], saturation: 1.0, contrast: 1.02 },
   appalachia: { gain: [1.0, 1.0, 0.96], lift: [0.01, 0.01, 0.012], saturation: 0.92, contrast: 0.96 },
 };
+
+/**
+ * Daytime sky correction per region (red, green, blue multipliers on the sky
+ * dome and the fog/horizon colour). The region grades above are warm or
+ * muted on purpose (a desert should feel hot, Appalachia hazy), but the grade
+ * is applied to the whole picture, sky included, and on these routes it
+ * turned a clear blue sky grey. This pushes their sky back toward the clear
+ * blue of the prairie BEFORE the grade, so after it they read blue again.
+ * Daytime only (it fades out as it gets dark) and only in clear weather.
+ * Routes not listed keep their sky as it is.
+ */
+const REGION_SKY: Partial<Record<Region, [number, number, number]>> = {
+  desert: [0.72, 0.93, 1.32],
+  appalachia: [0.82, 0.94, 1.28],
+  city: [0.86, 0.95, 1.18],
+  forest: [0.86, 0.95, 1.22],
+};
+
+/**
+ * Per-route palette (#21): shadows and highlights each lean toward a colour,
+ * so every route has its own limited, consistent palette. Only the hue of
+ * these colours is used (see chroma), so they never brighten or darken.
+ */
+const REGION_PALETTE: Record<Region, { shadow: number; high: number }> = {
+  prairie:    { shadow: 0x4a5c94, high: 0xffd890 },  // blue shade, wheat-gold light
+  mountain:   { shadow: 0x3c4c80, high: 0xe4eeff },  // cold blue throughout
+  city:       { shadow: 0x4a3c6a, high: 0xffcc98 },  // violet shade, sodium light
+  coast:      { shadow: 0x2c6274, high: 0xfff0d4 },  // teal shade, warm sand light
+  desert:     { shadow: 0x6a3c5c, high: 0xffc884 },  // purple shade, orange light
+  forest:     { shadow: 0x2c5444, high: 0xeefcd8 },  // green shade, pale light
+  appalachia: { shadow: 0x3c4c66, high: 0xfff0cc },  // blue-ridge haze, soft gold
+};
+
+/**
+ * The colour of `hex` minus its grey part: a pure hue offset (it averages to
+ * ~0, so it tints without brightening). Worked out on the plain sRGB numbers,
+ * because the output pass applies it after converting to screen colours.
+ */
+function chroma(out: THREE.Color, hex: number): void {
+  const r = ((hex >> 16) & 255) / 255, g = ((hex >> 8) & 255) / 255, b = (hex & 255) / 255;
+  const l = r * 0.299 + g * 0.587 + b * 0.114;
+  out.r = r - l; out.g = g - l; out.b = b - l; // (raw numbers, no colour conversion)
+}
 
 export class DayNightCycle {
   private scene: THREE.Scene;
@@ -157,6 +209,13 @@ export class DayNightCycle {
   private post: PostFX | null;
   private groundMesh: THREE.Mesh | null = null;
   readonly sky: SkyDome;
+  /**
+   * Fill light: a soft, shadowless light from the opposite side to the sun,
+   * tinted like the sky. Without it, anything facing away from a low sun
+   * (dusk, dawn, moonlight) goes solid black at the game's pixel resolution.
+   */
+  readonly fill = new THREE.DirectionalLight(0xffffff, 0);
+  private fillIntensity = 0;
 
   /** Time of day in phases: 0 = dawn, 1 = day, 2 = dusk, 3 = night (wraps at 4) */
   private clock: number = 1;
@@ -208,6 +267,8 @@ export class DayNightCycle {
 
     this.sky = new SkyDome();
     scene.add(this.sky.mesh);
+    this.fill.castShadow = false;
+    scene.add(this.fill);
     // The light's target must be in the scene so we can move it with the grinder
     scene.add(this.sun.target);
 
@@ -217,6 +278,8 @@ export class DayNightCycle {
   /** Set the ground mesh so we can tint it with the palette */
   setGroundMesh(mesh: THREE.Mesh): void {
     this.groundMesh = mesh;
+    // The terrain (world/Terrain.ts) reshapes this mesh for each route
+    registerGroundMesh(mesh);
   }
 
   /** Jump straight to the start of a phase ('dawn' | 'day' | 'dusk' | 'night') */
@@ -226,6 +289,22 @@ export class DayNightCycle {
       this.clock = this.clockTarget = idx;
       this.applyClock();
     }
+  }
+
+  /**
+   * Set pieces (#45): move the sky on, smoothly, to a phase ('dusk' for a
+   * sunset bridge…). Only ever forward, and only if it's at most about a
+   * phase and a half away: it never rewinds, or races through a whole day.
+   * @returns true if the sky is now heading there
+   */
+  nudgeTo(name: string): boolean {
+    const idx = TIME_ORDER.indexOf(name);
+    if (idx < 0 || this.phaseIndex === idx) return false;
+    let target = idx;
+    while (target < this.clockTarget) target += TIME_ORDER.length;
+    if (target - this.clock > 1.5) return false;
+    this.clockTarget = target;
+    return true;
   }
 
   /** Fast-forward smoothly to the start of the next phase (key N) */
@@ -343,6 +422,7 @@ export class DayNightCycle {
 
     this.applyWeather();
     this.applyRegionLook();
+    this.applyFill();
     if (this.fogScale !== 1) {
       const fog = this.scene.fog as THREE.Fog;
       fog.near *= this.fogScale;
@@ -359,12 +439,30 @@ export class DayNightCycle {
    * mountains, a city that goes sodium-orange at night, a teal coast. Layered
    * on the time-of-day grade.
    */
-  region: Region | null = null;
+  private _region: Region | null = null;
+  get region(): Region | null { return this._region; }
+  set region(r: Region | null) {
+    this._region = r;
+    worldGround.region = r; // the terrain and mountains are shaped per region too
+  }
   private applyRegionLook(): void {
-    if (!this.post || !this.region) return;
+    if (!this.post) return;
     const g = this.post.grade;
     const d = this._darkness;
+    // The yellow livery stays bright safety yellow by day, darkens at night
+    // (see "Livery lock" in Engine's output shader)
+    if (g.uLiveryLift) g.uLiveryLift.value = 1 - d;
+    if (!this.region) {
+      g.uShadowTint?.value.setRGB(0, 0, 0);
+      g.uHighTint?.value.setRGB(0, 0, 0);
+      return;
+    }
     const look = REGION_LOOK[this.region];
+    this.applyRegionSky();
+    // Palette: cool or warm shadows and highlights per route (see Engine's output pass)
+    const pal = REGION_PALETTE[this.region];
+    if (g.uShadowTint) chroma(g.uShadowTint.value, pal.shadow);
+    if (g.uHighTint) chroma(g.uHighTint.value, pal.high);
     g.uGain.value.multiply(this._tmpColor.setRGB(look.gain[0], look.gain[1], look.gain[2]));
     g.uLift.value.add(this._tmpColor.setRGB(look.lift[0], look.lift[1], look.lift[2]));
     g.uSaturation.value *= look.saturation;
@@ -374,9 +472,40 @@ export class DayNightCycle {
   }
   private _tmpColor2 = new THREE.Color();
 
+  /** Bluer daytime sky on routes whose grade turned it grey (see REGION_SKY) */
+  private applyRegionSky(): void {
+    const fix = this.region ? REGION_SKY[this.region] : undefined;
+    if (!fix) return;
+    // Full strength in clear daylight; none at night or under heavy cloud
+    const k = (1 - this._darkness) * (1 - Math.max(0, (this.overcast - 0.2) / 0.8));
+    if (k <= 0.001) return;
+    const m = this._tmpColor2.setRGB(1 + (fix[0] - 1) * k, 1 + (fix[1] - 1) * k, 1 + (fix[2] - 1) * k);
+    const sky = this.sky.uniforms;
+    sky.uZenith.value.multiply(m);
+    sky.uHorizon.value.multiply(m);
+    // The fog is the horizon colour (so distant hills melt into the sky): keep them matched
+    const fog = this.scene.fog as THREE.Fog;
+    fog.color.multiply(m);
+    (this.scene.background as THREE.Color).copy(fog.color);
+  }
+
+  /**
+   * The fill light comes from the side opposite the sun, a little above the
+   * horizon, in the sky's colour. Its direction never changes during a phase,
+   * so it costs nothing per frame beyond the lighting itself.
+   */
+  private applyFill(): void {
+    const d = this.sunDir;
+    this.fill.position.set(-d.x, 0.45, -d.z).normalize().multiplyScalar(100);
+    this.fill.color.copy(this.ambient.color);
+    this.fill.intensity = this.fillIntensity * (1 - 0.3 * this.overcast);
+  }
+
   /** Clouds grey out the sky and dim the sun; snow whitens the ground */
   private applyWeather(): void {
-    const o = this.overcast;
+    // A few fair-weather clouds shouldn't grey out a blue sky: the sky and fog
+    // only start to turn grey past ~20% cover, and fully under storm cloud
+    const o = Math.max(0, (this.overcast - 0.2) / 0.8);
     const sky = this.sky.uniforms;
     if (o > 0.001) {
       const fog = this.scene.fog as THREE.Fog;
@@ -436,6 +565,7 @@ export class DayNightCycle {
 
     this.sun.color.lerp(p.sunColor, t);
     this.sun.intensity += (p.sunIntensity - this.sun.intensity) * t;
+    this.fillIntensity += (p.fillIntensity - this.fillIntensity) * t;
 
     this.ambient.color.lerp(p.ambientSkyColor, t);
     this.ambient.groundColor.lerp(p.ambientGroundColor, t);

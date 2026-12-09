@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { RailTrack } from '../rail/RailTrack';
+import { groundHeightAt, worldGround } from './Terrain';
 
 const BIRDS = 18;
 const DEER = 4;
@@ -80,12 +81,14 @@ export class Wildlife {
     this.landFlock(startDist + 120);
     // Deer: one herd in the open, some way up the line
     const herdDist = Math.min(track.totalLength - 20, startDist + 180 + Math.random() * 120);
-    const side = Math.random() < 0.5 ? -1 : 1;
+    // (on the coast the sea is on the left, so the herd stays on the right)
+    const coin = Math.random() < 0.5 ? -1 : 1;
+    const side = worldGround.region === 'coast' ? 1 : coin;
     const tp = track.getTrackPoint(herdDist);
     for (let i = 0; i < DEER; i++) {
       const pos = tp.position.clone().addScaledVector(tp.right, side * (22 + Math.random() * 14))
         .addScaledVector(tp.forward, (Math.random() - 0.5) * 16);
-      pos.y = -0.6;
+      pos.y = groundHeightAt(pos.x, pos.z); // stand on the rolling terrain
       this.deer.push({
         dist: herdDist, pos, heading: Math.random() * Math.PI * 2, state: 'graze', t: 0, phase: Math.random() * 6,
         away: tp.right.clone().multiplyScalar(side).addScaledVector(tp.forward, (Math.random() - 0.3) * 0.8).normalize(),
@@ -98,11 +101,14 @@ export class Wildlife {
     if (dist > this.track.totalLength - 10) { this.flockGone = true; return; }
     this.flockDist = dist;
     const tp = this.track.getTrackPoint(dist);
-    const side = Math.random() < 0.5 ? -1 : 1;
+    // (not on the coast's beach side: the sand berm stands above groundHeightAt)
+    const coin = Math.random() < 0.5 ? -1 : 1;
+    const side = worldGround.region === 'coast' ? 1 : coin;
     this.flockHome.copy(tp.position).addScaledVector(tp.right, side * (6 + Math.random() * 6));
     for (const b of this.birds) {
       b.flying = false;
-      b.pos.set(this.flockHome.x + (Math.random() - 0.5) * 5, -0.55, this.flockHome.z + (Math.random() - 0.5) * 5);
+      b.pos.set(this.flockHome.x + (Math.random() - 0.5) * 5, 0, this.flockHome.z + (Math.random() - 0.5) * 5);
+      b.pos.y = groundHeightAt(b.pos.x, b.pos.z) + 0.05;
       b.vel.set(0, 0, 0);
     }
     this.flockGone = false;
@@ -136,7 +142,7 @@ export class Wildlife {
           allFar = false;
           // pecking: little hops
           b.flap += dt * 2;
-          b.pos.y = -0.55 + Math.max(0, Math.sin(this.time * 3 + i * 1.7)) * 0.05;
+          b.pos.y = groundHeightAt(b.pos.x, b.pos.z) + 0.05 + Math.max(0, Math.sin(this.time * 3 + i * 1.7)) * 0.05;
         }
         const wing = b.flying ? Math.sin(b.flap) * 0.9 : 0.1;
         this.e.set(0, Math.atan2(b.vel.x || 0.01, b.vel.z || 0.01), 0);
@@ -168,6 +174,8 @@ export class Wildlife {
         d.t += dt;
         const speed = d.t < 6 ? 9 : 0;
         d.pos.addScaledVector(d.away, speed * dt);
+        // Follow the ground up and down the hills as they run
+        d.pos.y = groundHeightAt(d.pos.x, d.pos.z);
         d.heading = Math.atan2(d.away.x, d.away.z);
         bob = Math.abs(Math.sin(d.t * 9 + d.phase)) * 0.5 * (speed > 0 ? 1 : 0);
         pitch = speed > 0 ? Math.sin(d.t * 9 + d.phase) * 0.15 : 0;

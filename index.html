@@ -11,27 +11,179 @@
          file server too saves a round trip. -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
-    <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet"></noscript>
+    <!-- One font family for the whole interface: Inter (numbers use its
+         tabular figures, so readouts don't jiggle as they change) -->
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
+      /* ---- The interface's look in one place (IMPROVEMENTS.md #23) ----
+         One font (Inter), one panel style (.ui-panel: same corners, border
+         and shadow everywhere), one set of status colours, and one accent
+         colour per route (--route-accent, set on <body> when a job starts:
+         see src/ui/routeAccent.ts). */
       :root {
-        --ui-bg: rgba(10, 12, 18, 0.85);
-        --ui-border: rgba(255, 255, 255, 0.08);
-        --ui-accent: #e8a020;
-        --ui-green: #4caf50;
-        --ui-red: #ef5350;
-        --ui-text: #ccc;
-        --ui-dim: #666;
-        --ui-font: 'Inter', -apple-system, sans-serif;
-        --ui-mono: 'JetBrains Mono', monospace;
+        --ui-bg: rgba(12, 14, 20, 0.86);
+        --ui-border: rgba(255, 255, 255, 0.1);
+        --ui-accent: #e8a020;        /* status: "close / warm" (amber) */
+        --ui-green: #4caf50;         /* status: good */
+        --ui-red: #ef5350;           /* status: bad */
+        --ui-text: #d4d4d4;
+        --ui-dim: #8a8f9c;
+        --ui-font: 'Inter', -apple-system, 'Segoe UI', sans-serif;
+        --ui-mono: var(--ui-font);   /* (kept for older styles: same family) */
+        --ui-radius: 8px;            /* panel corners */
+        --ui-radius-chip: 999px;     /* pill / chip corners */
+        --ui-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+        --ui-gap: 8px;               /* spacing unit */
       }
+      body { --route-accent: #e8a020; }
       html, body {
         width: 100%; height: 100%;
         overflow: hidden; background: #000;
         font-family: var(--ui-font);
+        font-variant-numeric: tabular-nums;
         color: #fff;
       }
+      /* Every HUD panel: same background, border, corners and shadow */
+      .ui-panel {
+        background: var(--ui-bg); border: 1px solid var(--ui-border);
+        border-radius: var(--ui-radius); box-shadow: var(--ui-shadow);
+        font-family: var(--ui-font); color: var(--ui-text);
+      }
+      .ui-icon { vertical-align: -0.22em; flex: none; }
+      /* A key on the keyboard (or a gamepad button) */
+      .keycap {
+        display: inline-block; min-width: 1.7em; padding: 1px 6px; margin: 0 2px;
+        border: 1px solid var(--route-accent); border-bottom-width: 2px; border-radius: 5px;
+        background: rgba(255,255,255,0.07); color: #fff; text-align: center;
+        font: 700 11px/1.5 var(--ui-font); letter-spacing: 0.5px;
+      }
+
+      /* ---- Context prompt bar (#33) and control hints share one spot ---- */
+      #prompt-bar, #control-hint {
+        position: absolute; left: 50%; bottom: 206px; transform: translateX(-50%); z-index: 16;
+        padding: 5px 12px; border-radius: var(--ui-radius-chip);
+        font-size: 12px; color: #eee; white-space: nowrap; pointer-events: none;
+        opacity: 0; transition: opacity 0.25s;
+      }
+      #prompt-bar .prompt { display: inline-flex; align-items: center; gap: 3px; }
+      #prompt-bar .prompt-label { margin-left: 4px; color: #ddd; }
+      #prompt-bar .prompt-sep { color: var(--ui-dim); margin: 0 9px; }
+      #control-hint b { color: var(--route-accent); }
+
+      /* ---- Tips on a small side line (#36) ---- */
+      #tip-line {
+        position: absolute; left: 16px; bottom: 46px; z-index: 16; max-width: 340px;
+        padding: 6px 10px; font-size: 12px; line-height: 1.4; color: #e6e6e6;
+        opacity: 0; transition: opacity 0.35s; pointer-events: none;
+        border-left: 3px solid var(--route-accent);
+      }
+      #tip-line .tip-from { font-weight: 700; font-size: 10px; letter-spacing: 1.5px; color: var(--route-accent); margin-right: 8px; }
+
+      /* ---- The one big-message spot (#36): floating line or banner ---- */
+      .float-msg {
+        position: absolute; left: 50%; top: 44%;
+        font: 800 20px var(--ui-font); letter-spacing: 1px;
+        transform: translate(-50%, 0) scale(1.25);
+        transition: transform 1.2s ease-out, opacity 1.2s ease-out;
+        will-change: transform, opacity; opacity: 1; z-index: 16; pointer-events: none; white-space: nowrap;
+      }
+      #section-banner {
+        position: absolute; left: 50%; top: 160px; transform: translateX(-50%); z-index: 17;
+        min-width: 280px; max-width: 460px; padding: 10px 18px 9px; text-align: center;
+        border-color: color-mix(in srgb, var(--route-accent) 55%, transparent);
+        opacity: 0; pointer-events: none; transition: opacity 0.25s; will-change: opacity, transform;
+      }
+      #section-banner .banner-title { font: 800 16px var(--ui-font); letter-spacing: 1px; margin-bottom: 4px; }
+      #section-banner .banner-line { font: 700 13px/1.5 var(--ui-font); }
+      #section-banner .banner-footer { font-size: 12px; color: #ffcc77; margin-top: 6px; border-top: 1px solid var(--ui-border); padding-top: 5px; }
+
+      /* ---- Toasts (top left, at most two at once) ---- */
+      #toast-box { position: fixed; top: 84px; left: 16px; z-index: 70; display: flex; flex-direction: column; gap: var(--ui-gap); pointer-events: none; }
+      .toast { display: flex; gap: 10px; align-items: center; min-width: 230px; padding: 8px 14px 8px 10px; will-change: transform, opacity;
+        border-left: 3px solid var(--route-accent); }
+      .toast-icon { font-size: 22px; color: var(--route-accent); display: flex; }
+      .toast-title { font-size: 12px; font-weight: 700; color: #ffd84a; letter-spacing: 0.5px; }
+      .toast-text { font-size: 11px; color: #bbb; }
+
+      /* ---- Radio (top right; waits while a card uses that corner) ---- */
+      #radio-dispatch {
+        position: absolute; top: 72px; right: 16px; width: 270px; z-index: 5; padding: 8px 12px;
+        font-size: 12px; line-height: 1.45; color: #cfe8cf; pointer-events: none;
+        opacity: 0; transition: opacity 0.5s; border-left: 3px solid #5fb35f;
+      }
+      #radio-dispatch .radio-header { font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #5fb35f; margin-bottom: 3px; }
+      #radio-dispatch .radio-from { display: block; color: #ffdd88; font-weight: 700; font-size: 11px; }
+
+      /* ---- Card (new damage kind, lesson) ---- */
+      #kind-card .card-kicker { font-size: 10px; letter-spacing: 2px; color: var(--route-accent); font-weight: 700; }
+      #kind-card .card-title { font-size: 16px; font-weight: 700; margin: 4px 0; color: #fff; }
+      #kind-card .card-body { font-size: 12px; line-height: 1.5; }
+
+      /* ---- NEXT pill (where to go) ---- */
+      #next-pill {
+        position: absolute; top: 46px; left: 16px; z-index: 5; display: none;
+        padding: 4px 12px; border-radius: var(--ui-radius-chip); pointer-events: none;
+        font-size: 12px; font-weight: 700; letter-spacing: 0.5px; color: #ff9a2e; /* the NEXT orange (map arrow, 3D flag) */
+      }
+
+      /* ---- Jargon (#37): dotted words show a definition on hover / tap ---- */
+      [data-term] { text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; pointer-events: auto; }
+      #jargon-tip {
+        position: fixed; z-index: 90; display: none; max-width: 320px; padding: 7px 11px;
+        font-size: 12px; line-height: 1.45; pointer-events: none; border-color: var(--route-accent);
+      }
+      #jargon-tip b { color: var(--route-accent); }
+
+      /* ---- Results: why stars were lost (#40) ---- */
+      .report-reasons { margin: 10px auto 4px; max-width: 440px; text-align: left; padding: 8px 14px;
+        background: rgba(255,255,255,0.04); border: 1px solid var(--ui-border); border-radius: var(--ui-radius); font-size: 12px; line-height: 1.6; }
+      .report-reasons .reason-line { color: #ffb4a8; }
+      .report-reasons .reason-tip { color: #cfe8ff; margin-top: 4px; }
+      #pause-stats .stat-label { font-size: 10px; letter-spacing: 2px; color: var(--ui-dim); }
+      #pause-stats .stat-value { font-size: 16px; font-weight: 700; }
+
+      /* ---- HUD layers (#34): a new player sees a few readouts; each lesson
+         adds more. HudController.startJob sets these classes on <body>. ---- */
+      body.hud-hide-heat #heat-gauge,
+      body.hud-hide-stone #stone-life,
+      body.hud-hide-money #money-display,
+      body.hud-hide-money #goal-line,
+      body.hud-hide-combo #combo-pill,
+      body.hud-hide-combo #combo-glow,
+      body.hud-hide-map #track-map,
+      body.hud-hide-progress #progress-pill,
+      body.hud-hide-deadline:not(.hud-force-deadline) #deadline-bar { display: none !important; }
+      body.hud-hide-heat.hud-hide-stone #center-gauges { display: none !important; }
+
+      /* ---- Hot cut sweet spot (#50): 60-80% heat cuts faster. The band on
+         the heat gauge always glows a little; inside it (HudController adds
+         .hot) it glows hard and a small HOT CUT label shows. ---- */
+      #heat-sweet { background: rgba(255,138,61,0.14); box-shadow: 0 0 5px rgba(255,138,61,0.45); border-radius: 2px; }
+      #heat-sweet.hot { background: rgba(255,176,64,0.42); animation: hot-cut-glow 0.8s ease-in-out infinite alternate; }
+      @keyframes hot-cut-glow { from { box-shadow: 0 0 5px 1px rgba(255,150,50,0.6); } to { box-shadow: 0 0 12px 3px rgba(255,190,70,0.95); } }
+      #hot-cut-label { font-family: var(--ui-font); font-size: 8px; font-weight: 700; letter-spacing: 1px; color: #ffb060;
+        text-shadow: 0 0 4px rgba(255,150,50,0.8); opacity: 0; transition: opacity 0.2s; white-space: nowrap; height: 9px; line-height: 9px; }
+      #hot-cut-label.on { opacity: 1; }
+      /* ---- Angle tick: a little mark beside each ANGLE readout that blinks
+         once per whole-degree click (the same moment as the audio tick).
+         HudController.angleTick() animates it; green = landed on the target. ---- */
+      .angle-tick { position: absolute; right: -6px; top: 50%; width: 3px; height: 9px; margin-top: -5px;
+        border-radius: 1px; background: #fff; opacity: 0; pointer-events: none; }
+
+      /* ---- In the groove (#43): a gold tag under the combo, and the combo pulses ---- */
+      #groove-pill { position: absolute; top: 86px; left: 16px; z-index: 20; pointer-events: none;
+        font-family: var(--ui-font); font-weight: 800; font-size: 11px; letter-spacing: 3px; color: #ffd84a;
+        padding: 3px 10px; border: 1px solid rgba(255,216,74,0.55); border-radius: 12px; background: rgba(40,28,0,0.55);
+        text-shadow: 0 0 8px rgba(255,200,60,0.8); opacity: 0; transition: opacity 0.4s; }
+      body.in-groove #groove-pill { opacity: 1; animation: groove-breathe 1.6s ease-in-out infinite alternate; }
+      body.in-groove #combo-pill { animation: groove-glow 0.9s ease-in-out infinite alternate; }
+      @keyframes groove-breathe { from { box-shadow: 0 0 4px rgba(255,200,60,0.3); } to { box-shadow: 0 0 14px rgba(255,200,60,0.75); } }
+      @keyframes groove-glow { from { text-shadow: 0 0 6px rgba(255,170,0,0.6), 1px 1px 0 #000; }
+        to { text-shadow: 0 0 16px rgba(255,220,80,1), 0 0 4px #fff, 1px 1px 0 #000; } }
+      body.cinematic #groove-pill, body.photo-mode #groove-pill { display: none !important; }
+      @media (prefers-reduced-motion: reduce) { body.in-groove #groove-pill, body.in-groove #combo-pill, #heat-sweet.hot { animation: none; } }
       #game-canvas {
         display: block; width: 100%; height: 100%;
       }
@@ -53,7 +205,10 @@
       body.cinematic #event-pill,
       body.cinematic #goal-line,
       body.cinematic #kind-card,
-      body.cinematic #coach-line { display: none !important; }
+      body.cinematic #prompt-bar,
+      body.cinematic #control-hint,
+      body.cinematic #tip-line,
+      body.cinematic #next-pill { display: none !important; }
 
       /* ---- Cab view (camera 3): the dashboard monitor replaces the profile panels ---- */
       body.cab-view #profile-container,
@@ -69,6 +224,14 @@
       body.photo-mode #deadline-bar,
       body.photo-mode #perf-overlay,
       body.photo-mode #guided-tutorial,
+      body.photo-mode #section-banner,
+      body.photo-mode #event-pill,
+      body.photo-mode #kind-card,
+      body.photo-mode #prompt-bar,
+      body.photo-mode #control-hint,
+      body.photo-mode #tip-line,
+      body.photo-mode #next-pill,
+      body.photo-mode #goal-line,
       body.photo-mode #floating-scores { display: none !important; }
 
       /* ---- TOP BAR: Speed + Status (compact) ---- */
@@ -79,17 +242,18 @@
         pointer-events: none; z-index: 5;
       }
       .pill {
-        background: var(--ui-bg); border: 1px solid var(--ui-border);
-        border-radius: 20px; padding: 4px 14px;
-        font-family: var(--ui-mono); font-size: 11px; color: var(--ui-text);
+        background: var(--ui-bg); border: 1px solid var(--ui-border); box-shadow: var(--ui-shadow);
+        border-radius: var(--ui-radius-chip); padding: 4px 14px;
+        font-family: var(--ui-font); font-size: 12px; color: var(--ui-text);
         display: flex; align-items: center; gap: 6px;
       }
       .pill .dot { width: 6px; height: 6px; border-radius: 50%; }
       .pill .dot.green { background: var(--ui-green); }
       .pill .dot.orange { background: var(--ui-accent); }
       .pill .dot.red { background: var(--ui-red); }
-      .pill .speed { font-size: 16px; font-weight: 700; color: #fff; }
-      .pill .unit { font-size: 9px; color: var(--ui-dim); }
+      .pill .speed { font-size: 17px; font-weight: 700; color: #fff; }
+      .pill .unit { font-size: 10px; color: var(--ui-dim); font-weight: 600; }
+      #progress-pill .money { font-weight: 700; margin-left: 8px; }
       #progress-pill { font-size: 11px; }
       #progress-pill .sections { color: #fff; font-weight: 600; }
       #progress-pill .accuracy { font-weight: 600; margin-left: 8px; }
@@ -114,9 +278,9 @@
       }
       #setup-prompt kbd {
         display: inline-block; background: rgba(255,255,255,0.08);
-        border: 1px solid var(--ui-accent); border-radius: 4px;
-        padding: 2px 10px; font-family: var(--ui-mono); font-size: 14px;
-        color: var(--ui-accent);
+        border: 1px solid var(--route-accent); border-radius: 5px;
+        padding: 2px 10px; font-family: var(--ui-font); font-size: 14px;
+        color: var(--route-accent);
       }
       #setup-prompt .sub {
         font-size: 10px; color: var(--ui-dim); margin-top: 6px;
@@ -137,8 +301,8 @@
       }
       #controls-bar kbd {
         display: inline-block; background: rgba(255,255,255,0.06);
-        border: 1px solid rgba(255,255,255,0.1); border-radius: 3px;
-        padding: 1px 5px; font-family: var(--ui-mono); font-size: 9px;
+        border: 1px solid rgba(255,255,255,0.1); border-radius: 5px;
+        padding: 1px 5px; font-family: var(--ui-font); font-size: 9px;
         color: rgba(255,255,255,0.4); margin: 0 1px;
       }
 
@@ -170,7 +334,7 @@
           box-shadow: 0 0 30px rgba(255,170,0,0.35);">CONTINUE ▶<div id="title-continue-job" style="font-size: 10px; font-weight: 500;
           letter-spacing: 1px; margin-top: 3px; opacity: 0.75;"></div></button>
         <div id="title-start" style="font-size: 12px; color: rgba(255,170,0,0.8); animation: blink 2s ease-in-out infinite;">CLICK TO START</div>
-        <div style="font-size: 9px; color: #333; margin-top: 40px; line-height: 2.5; font-family: 'JetBrains Mono', monospace;">
+        <div style="font-size: 9px; color: #333; margin-top: 40px; line-height: 2.5; font-family: var(--ui-font);">
           W/S drive &nbsp; SPACE grind &nbsp; Left: Q/E angle A/D pressure &nbsp; Right: U/O angle J/L pressure
         </div>
       </div>
@@ -314,8 +478,12 @@
       <div class="pill" id="progress-pill">
         <span class="sections" id="segments-display">0/0</span>
         <span class="accuracy" id="accuracy-display">-</span>
+        <!-- Bonus money earned this job (shown from the job that teaches combos) -->
+        <span class="money" id="money-display">$0</span>
       </div>
     </div>
+    <!-- Where to go next (and the matching flag in the world: NextMarker.ts) -->
+    <div id="next-pill" class="ui-panel"></div>
 
     <!-- Hidden compat elements -->
     <div id="obj-title" style="display:none"></div>
@@ -332,37 +500,40 @@
     ">
       <!-- Kind of damage under the stones, and how to grind it (set by Game) -->
       <div id="defect-hint" style="position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 4px;
-        white-space: nowrap; font-family: var(--ui-mono); font-size: 10px; color: #c8b890; text-shadow: 1px 1px 0 #000;">
+        white-space: nowrap; font-family: var(--ui-font); font-size: 11px; color: #d8c8a0; text-shadow: 0 1px 2px #000;">
         <span id="defect-name" style="color: #ffcc55; font-weight: 700;"></span> <span id="defect-tip"></span></div>
       <!-- Left rail -->
       <div style="text-align: center;">
-        <div id="left-rail-label" style="font-family: var(--ui-mono); font-size: 7px; color: var(--ui-dim); letter-spacing: 1px; margin-bottom: 1px;">LEFT RAIL</div>
-        <canvas id="profile-left" width="300" height="150" style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: 6px 0 0 0;"></canvas>
-        <div style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-top: none; border-radius: 0 0 0 6px; padding: 3px 10px; display: flex; gap: 10px; justify-content: center; font-family: var(--ui-mono); font-size: 10px;">
-          <span style="color: var(--ui-dim); font-size: 7px;">ANG</span><span id="angle-value" style="color: #fff; font-weight: 700;">0&deg;</span>
-          <span style="color: var(--ui-dim); font-size: 7px;">PSI</span><span id="pressure-value" style="color: #fff; font-weight: 700;">50%</span>
+        <div id="left-rail-label" style="font-family: var(--ui-font); font-size: 9px; color: var(--ui-dim); letter-spacing: 1.5px; margin-bottom: 2px; text-shadow: 0 1px 2px #000;">LEFT RAIL</div>
+        <canvas id="profile-left" width="300" height="150" style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: var(--ui-radius) 0 0 0;"></canvas>
+        <div style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-top: none; border-radius: 0 0 0 var(--ui-radius); padding: 3px 10px; display: flex; gap: 10px; justify-content: center; font-family: var(--ui-font); font-size: 11px;">
+          <span style="color: var(--ui-dim); font-size: 9px;">ANGLE</span><span style="position: relative;"><span id="angle-value" style="color: #fff; font-weight: 700;">0&deg;</span><span id="angle-tick" class="angle-tick"></span></span>
+          <span style="color: var(--ui-dim); font-size: 9px;">PRESSURE</span><span id="pressure-value" style="color: #fff; font-weight: 700;">50%</span>
         </div>
       </div>
       <!-- Center: heat -->
-      <div style="background: var(--ui-bg); border-top: 1px solid var(--ui-border); border-bottom: 1px solid var(--ui-border); padding: 4px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 32px;">
-        <div style="font-family: var(--ui-mono); font-size: 6px; color: var(--ui-dim); letter-spacing: 1px;">HEAT</div>
+      <div id="center-gauges" style="background: var(--ui-bg); border-top: 1px solid var(--ui-border); border-bottom: 1px solid var(--ui-border); padding: 4px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-width: 40px;">
+        <div id="heat-gauge" style="display: flex; flex-direction: column; align-items: center; gap: 3px;">
+        <div style="font-family: var(--ui-font); font-size: 9px; font-weight: 600; color: var(--ui-dim); letter-spacing: 1px;"><span data-term="hotCut">HEAT</span></div>
         <!-- no overflow:hidden: the fill is rounded itself, and clipping it to a rounded box made the GPU build a new drawing pipeline (a ~0.2 s stall) the moment heat first showed -->
         <div style="width: 6px; height: 56px; background: rgba(255,255,255,0.06); border-radius: 3px; position: relative;">
           <div id="heat-fill" style="position: absolute; bottom: 0; width: 100%; height: 0%; background: var(--ui-green); border-radius: 3px; transition: height 0.1s;"></div>
           <!-- "Hot cut" zone (60–80%): stones cut 25% faster here, but past 80% they overheat -->
-          <div title="Hot cut: faster, but don't pass 80%" style="position: absolute; left: -3px; right: -3px; bottom: 60%; height: 20%; border-top: 1px solid #ff8a3d; border-bottom: 1px solid #ff8a3d; pointer-events: none;"></div>
+          <div id="heat-sweet" title="Hot cut: faster, but don't pass 80%" style="position: absolute; left: -3px; right: -3px; bottom: 60%; height: 20%; border-top: 1px solid #ff8a3d; border-bottom: 1px solid #ff8a3d; pointer-events: none;"></div>
         </div>
-        <div id="heat-value" style="font-family: var(--ui-mono); font-size: 8px; color: var(--ui-dim);">0%</div>
+        <div id="heat-value" style="font-family: var(--ui-font); font-size: 10px; color: var(--ui-dim);">0%</div>
+        <div id="hot-cut-label">HOT CUT</div>
+        </div>
         <div title="Stone life: worn stones cut less. Stop and hold Z to change them." id="stone-life"
-          style="font-family: var(--ui-mono); font-size: 7px; color: var(--ui-dim); margin-top: 2px;">STONE 100%</div>
+          style="font-family: var(--ui-font); font-size: 9px; font-weight: 600; color: var(--ui-dim); margin-top: 2px; white-space: nowrap;">STONE 100%</div>
       </div>
       <!-- Right rail -->
       <div style="text-align: center;">
-        <div id="right-rail-label" style="font-family: var(--ui-mono); font-size: 7px; color: var(--ui-dim); letter-spacing: 1px; margin-bottom: 1px;">RIGHT RAIL</div>
-        <canvas id="profile-right" width="300" height="150" style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: 0 6px 0 0;"></canvas>
-        <div style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-top: none; border-radius: 0 0 6px 0; padding: 3px 10px; display: flex; gap: 10px; justify-content: center; font-family: var(--ui-mono); font-size: 10px;">
-          <span style="color: var(--ui-dim); font-size: 7px;">ANG</span><span id="angle-value-r" style="color: #fff; font-weight: 700;">0&deg;</span>
-          <span style="color: var(--ui-dim); font-size: 7px;">PSI</span><span id="pressure-value-r" style="color: #fff; font-weight: 700;">50%</span>
+        <div id="right-rail-label" style="font-family: var(--ui-font); font-size: 9px; color: var(--ui-dim); letter-spacing: 1.5px; margin-bottom: 2px; text-shadow: 0 1px 2px #000;">RIGHT RAIL</div>
+        <canvas id="profile-right" width="300" height="150" style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: 0 var(--ui-radius) 0 0;"></canvas>
+        <div style="background: var(--ui-bg); border: 1px solid var(--ui-border); border-top: none; border-radius: 0 0 var(--ui-radius) 0; padding: 3px 10px; display: flex; gap: 10px; justify-content: center; font-family: var(--ui-font); font-size: 11px;">
+          <span style="color: var(--ui-dim); font-size: 9px;">ANGLE</span><span style="position: relative;"><span id="angle-value-r" style="color: #fff; font-weight: 700;">0&deg;</span><span id="angle-tick-r" class="angle-tick"></span></span>
+          <span style="color: var(--ui-dim); font-size: 9px;">PRESSURE</span><span id="pressure-value-r" style="color: #fff; font-weight: 700;">50%</span>
         </div>
       </div>
     </div>
@@ -375,14 +546,14 @@
 
     <!-- Deadline countdown -->
     <div id="deadline-bar" style="
-      position: absolute; top: 40px; left: 50%; transform: translateX(-50%);
-      background: var(--ui-bg); border: 1px solid rgba(255,100,0,0.3);
-      border-radius: 20px; padding: 4px 16px;
-      font-family: var(--ui-mono); font-size: 11px; color: var(--ui-accent);
+      position: absolute; top: 72px; left: 50%; transform: translateX(-50%);
+      background: var(--ui-bg); border: 1px solid rgba(255,100,0,0.4); box-shadow: var(--ui-shadow);
+      border-radius: var(--ui-radius-chip); padding: 4px 16px;
+      font-family: var(--ui-font); font-size: 12px; color: var(--ui-accent);
       display: none; align-items: center; gap: 8px;
       pointer-events: none; z-index: 5;
     ">
-      <span style="font-size: 8px; color: var(--ui-dim);">TRAIN IN</span>
+      <span style="font-size: 10px; font-weight: 600; color: var(--ui-dim); letter-spacing: 1px;"><span data-term="revenueTrain">TRAIN</span> IN</span>
       <span id="deadline-time" style="font-size: 16px; font-weight: 700; color: var(--ui-accent);">0:00</span>
     </div>
 
@@ -402,40 +573,40 @@
           <button id="pause-resume" style="
             background: var(--ui-accent); color: #000; border: none;
             font-family: var(--ui-font); font-size: 13px; font-weight: 600;
-            padding: 10px 40px; border-radius: 4px; cursor: pointer; width: 200px;
+            padding: 10px 40px; border-radius: var(--ui-radius); cursor: pointer; width: 200px;
           ">RESUME</button>
           <button id="pause-restart" style="
             background: rgba(255,255,255,0.08); color: var(--ui-text); border: 1px solid var(--ui-border);
             font-family: var(--ui-font); font-size: 12px; font-weight: 500;
-            padding: 8px 40px; border-radius: 4px; cursor: pointer; width: 200px;
+            padding: 8px 40px; border-radius: var(--ui-radius); cursor: pointer; width: 200px;
           ">RESTART JOB</button>
           <button id="pause-settings" style="
             background: rgba(255,255,255,0.08); color: var(--ui-text); border: 1px solid var(--ui-border);
             font-family: var(--ui-font); font-size: 12px; font-weight: 500;
-            padding: 8px 40px; border-radius: 4px; cursor: pointer; width: 200px;
+            padding: 8px 40px; border-radius: var(--ui-radius); cursor: pointer; width: 200px;
           ">SETTINGS</button>
           <button id="pause-help" style="
             background: rgba(255,255,255,0.08); color: var(--ui-text); border: 1px solid var(--ui-border);
             font-family: var(--ui-font); font-size: 12px; font-weight: 500;
-            padding: 8px 40px; border-radius: 4px; cursor: pointer; width: 200px;
+            padding: 8px 40px; border-radius: var(--ui-radius); cursor: pointer; width: 200px;
           ">CONTROLS &amp; HELP</button>
           <button id="pause-glossary" style="
             background: rgba(255,255,255,0.08); color: var(--ui-text); border: 1px solid var(--ui-border);
             font-family: var(--ui-font); font-size: 12px; font-weight: 500;
-            padding: 8px 40px; border-radius: 4px; cursor: pointer; width: 200px;
+            padding: 8px 40px; border-radius: var(--ui-radius); cursor: pointer; width: 200px;
           ">GLOSSARY</button>
           <button id="pause-quit" style="
             background: rgba(255,255,255,0.08); color: var(--ui-text); border: 1px solid var(--ui-border);
             font-family: var(--ui-font); font-size: 12px; font-weight: 500;
-            padding: 8px 40px; border-radius: 4px; cursor: pointer; width: 200px;
+            padding: 8px 40px; border-radius: var(--ui-radius); cursor: pointer; width: 200px;
           ">QUIT TO MENU</button>
         </div>
 
         <!-- Controls reference -->
         <div id="controls-ref" style="
           margin-top: 28px; padding: 14px 20px; text-align: left;
-          background: rgba(14, 16, 22, 0.97); border: 1px solid var(--ui-border); border-radius: 6px;
-          font-family: var(--ui-mono); font-size: 10px; color: var(--ui-text); line-height: 1.9;
+          background: rgba(14, 16, 22, 0.97); border: 1px solid var(--ui-border); border-radius: var(--ui-radius); box-shadow: var(--ui-shadow);
+          font-family: var(--ui-font); font-size: 12px; color: var(--ui-text); line-height: 1.9;
           display: grid; grid-template-columns: auto auto; column-gap: 28px;
         ">
           <div>
@@ -450,21 +621,23 @@
           </div>
           <div>
             <div style="color: var(--ui-accent); letter-spacing: 2px; margin-bottom: 4px;">VIEW &amp; OPTIONS</div>
-            <div><kbd>1</kbd>-<kbd>5</kbd> camera angles</div>
-            <div><kbd>N</kbd> skip to next time of day &nbsp; <kbd>P</kbd> rain / snow</div>
+            <div><kbd>1</kbd>-<kbd>6</kbd> camera angles</div>
             <div><kbd>M</kbd> mute</div>
-            <div><kbd>C</kbd> colour-blind palette</div>
-            <div><kbd>`</kbd> FPS counter</div>
+            <div><kbd>C</kbd> colour-blind palette &nbsp; <kbd>V</kbd> simple profile</div>
             <div><kbd>F</kbd> photo mode (<kbd>K</kbd> saves)</div>
             <div><kbd>G</kbd> graphics quality</div>
-            <div><kbd>R</kbd> restart job &nbsp; <kbd>ESC</kbd> pause</div>
+            <div><kbd>R</kbd> restart job &nbsp; <kbd>ESC</kbd> pause &nbsp; <kbd>H</kbd> all controls</div>
+            <!-- Testing tools: kept apart from the player's controls (#41) -->
+            <div style="color: var(--ui-dim); letter-spacing: 2px; margin: 8px 0 4px;">DEBUG</div>
+            <div style="color: var(--ui-dim);"><kbd>`</kbd> FPS counter &nbsp; <kbd>N</kbd> skip time &nbsp; <kbd>P</kbd> rain / snow</div>
+            <div style="color: var(--ui-dim);"><kbd>?unlock</kbd> in the address opens every contract</div>
           </div>
         </div>
         <style>
           #controls-ref kbd {
             display: inline-block; min-width: 14px; padding: 0 5px; text-align: center;
-            background: rgba(255,255,255,0.1); border-radius: 3px; color: var(--ui-accent);
-            font-family: var(--ui-mono); font-size: 10px;
+            background: rgba(255,255,255,0.1); border-radius: 5px; color: var(--ui-accent);
+            font-family: var(--ui-font); font-size: 11px; font-weight: 700;
           }
         </style>
       </div>
@@ -478,33 +651,29 @@
     <!-- Shown while a job loads: route name + a tip -->
     <div id="loading-tip" style="position: absolute; left: 50%; top: 42%; transform: translateX(-50%); z-index: 30;
       text-align: center; font-family: var(--ui-font); color: #ddd; pointer-events: none; opacity: 0; transition: opacity 0.4s;
-      background: rgba(0,0,0,0.7); padding: 14px 26px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.1); max-width: 520px;">
-      <div id="loading-route" style="font-family: 'Press Start 2P', monospace; font-size: 11px; color: #ffcc55; margin-bottom: 8px;"></div>
-      <div id="loading-text" style="font-size: 12px; line-height: 1.5;"></div>
+      background: var(--ui-bg); padding: 14px 26px; border-radius: var(--ui-radius); border: 1px solid var(--ui-border); box-shadow: var(--ui-shadow); max-width: 520px;">
+      <div id="loading-route" style="font-family: var(--ui-font); font-weight: 800; letter-spacing: 1px; font-size: 13px; color: var(--route-accent); margin-bottom: 8px;"></div>
+      <div id="loading-text" style="font-size: 13px; line-height: 1.5;"></div>
     </div>
     <!-- The closest unlock (next goal), under the combo pill -->
     <div id="goal-line" style="position: absolute; bottom: 16px; left: 16px; z-index: 20; font-family: var(--ui-font); font-size: 11px;
-      color: #ffcc77; background: rgba(16,19,28,0.6); border-radius: 10px; padding: 3px 10px; pointer-events: none;"></div>
+      color: #ffcc77; background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-chip); padding: 3px 10px; pointer-events: none;"></div>
     <!-- Events that need the player: fire, broken rail, work zone, hold offer -->
-    <div id="event-pill" style="position: absolute; top: 96px; left: 50%; transform: translateX(-50%); z-index: 20;
-      font-family: var(--ui-font); font-size: 13px; font-weight: 600; color: #fff; background: rgba(150,30,10,0.85);
-      border: 1px solid rgba(255,120,80,0.6); border-radius: 16px; padding: 6px 16px; pointer-events: none;
-      opacity: 0; transition: opacity 0.25s; white-space: nowrap;"></div>
+    <div id="event-pill" style="position: absolute; top: 124px; left: 50%; transform: translateX(-50%); z-index: 20;
+      font-family: var(--ui-font); font-size: 13px; font-weight: 600; color: #fff; background: rgba(150,30,10,0.88);
+      border: 1px solid rgba(255,120,80,0.6); border-radius: var(--ui-radius-chip); box-shadow: var(--ui-shadow); padding: 6px 16px; pointer-events: none;
+      opacity: 0; transition: opacity 0.25s; white-space: nowrap; display: flex; gap: 8px; align-items: center;"></div>
     <!-- First time you meet a kind of damage: what it is and how to grind it -->
-    <div id="kind-card" style="position: absolute; top: 140px; right: 20px; z-index: 21; width: 260px; pointer-events: none;
-      font-family: var(--ui-font); color: #eee; background: rgba(16,19,28,0.92); border: 1px solid rgba(255,200,80,0.5);
-      border-radius: 8px; padding: 12px 14px; opacity: 0; transition: opacity 0.4s;"></div>
+    <div id="kind-card" class="ui-panel" style="position: absolute; top: 72px; right: 16px; z-index: 21; width: 280px; pointer-events: none;
+      color: #eee; border-left: 3px solid var(--route-accent); padding: 12px 14px; opacity: 0; transition: opacity 0.4s;"></div>
     <!-- Combo streak (shown from 2 three-star sections in a row) -->
-    <div id="combo-pill" style="position: absolute; top: 74px; left: 50%; transform: translateX(-50%); z-index: 20;
-      font-family: 'Press Start 2P', monospace; font-size: 11px; color: #ffaa00; opacity: 0; transition: opacity 0.25s;
+    <div id="combo-pill" style="position: absolute; top: 100px; left: 50%; transform: translateX(-50%); z-index: 20;
+      font-family: var(--ui-font); font-weight: 800; letter-spacing: 1px; font-size: 14px; color: #ffaa00; opacity: 0; transition: opacity 0.25s;
       text-shadow: 0 0 6px rgba(255,170,0,0.6), 1px 1px 0 #000; pointer-events: none; will-change: transform, opacity;"></div>
     <!-- Red edge flash on over-grind -->
-    <!-- Live coaching line (fades by itself) and sound captions -->
-    <div id="coach-line" style="position: absolute; left: 50%; bottom: 212px; transform: translateX(-50%); z-index: 20;
-      font-family: var(--ui-font); font-size: 13px; color: #fff; background: rgba(40,60,90,0.85); border: 1px solid #6a9ad8;
-      border-radius: 6px; padding: 6px 14px; opacity: 0; transition: opacity 0.4s; pointer-events: none; white-space: nowrap;"></div>
+    <!-- Sound captions (the coach now speaks on the side tip line: #tip-line) -->
     <div id="captions" style="position: absolute; left: 50%; bottom: 250px; transform: translateX(-50%); z-index: 20;
-      font-family: var(--ui-font); font-size: 13px; color: #fff; background: rgba(0,0,0,0.75); border-radius: 4px;
+      font-family: var(--ui-font); font-size: 13px; color: #fff; background: rgba(0,0,0,0.75); border-radius: var(--ui-radius);
       padding: 4px 10px; opacity: 0; transition: opacity 0.3s; pointer-events: none; white-space: nowrap;"></div>
     <!-- Warm glow at the screen edges that builds with the combo -->
     <div id="combo-glow" style="position: fixed; inset: 0; z-index: 13; pointer-events: none; opacity: 0; transition: opacity 0.6s;
@@ -513,9 +682,181 @@
     <div id="replay-bars" style="position: fixed; inset: 0; z-index: 19; pointer-events: none; display: none;">
       <div style="position:absolute; left:0; right:0; top:0; height:11%; background:#000;"></div>
       <div style="position:absolute; left:0; right:0; bottom:0; height:11%; background:#000;"></div>
-      <div style="position:absolute; left:4%; top:3.5%; font: 700 14px 'Press Start 2P', monospace; color:#ff66ff; text-shadow: 0 0 8px #ff66ff;">◉ REPLAY — CLOSE CALL</div>
+      <div style="position:absolute; left:4%; top:3.5%; font: 800 16px var(--ui-font); letter-spacing: 2px; color:#ff66ff; text-shadow: 0 0 8px #ff66ff;">◉ REPLAY — CLOSE CALL</div>
     </div>
     <div id="overgrind-vignette" style="position: fixed; inset: 0; z-index: 14; pointer-events: none; opacity: 0;
       background: radial-gradient(ellipse at center, rgba(255,0,40,0) 55%, rgba(255,0,40,0.55) 100%); will-change: opacity;"></div>
+
+    <!-- ==================================================================
+         ROUND 4 POLISH BLOCK: title loading bar, screen fades, small-screen
+         fixes. (Kept together at the end so restyling the rest of the page
+         doesn't clash with it. main.ts / ui/TitleMenu.ts / ui/ScreenFade.ts
+         use these.)
+         ================================================================== -->
+    <!-- Shown on the title until the game's code has loaded (main.ts then adds
+         body.booted), so an early click never seems to do nothing -->
+    <div id="boot-loading">LOADING<div class="bar"></div></div>
+    <style>
+      #boot-loading {
+        position: fixed; left: 50%; bottom: 16%; transform: translateX(-50%); z-index: 51;
+        text-align: center; font: 10px 'Inter', sans-serif; letter-spacing: 3px; color: rgba(255,170,0,0.7);
+        pointer-events: none;
+      }
+      #boot-loading .bar { width: 180px; height: 3px; margin: 8px auto 0; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; }
+      #boot-loading .bar::after {
+        content: ''; display: block; width: 40%; height: 100%; background: #ffaa00; border-radius: 2px;
+        animation: sot-boot 1.1s ease-in-out infinite;
+      }
+      @keyframes sot-boot { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+      body.booted #boot-loading { display: none; }
+      body:not(.booted) #title-start { visibility: hidden; }
+
+      /* Screens fade in when they appear. Switching an element from
+         display:none to visible restarts its CSS animation, so this works
+         without touching the code that shows them. */
+      @keyframes sot-fade-in { from { opacity: 0; } to { opacity: 1; } }
+      #job-select, #report-overlay, #pause-menu, #settings-menu { animation: sot-fade-in 0.3s ease-out; }
+      @media (prefers-reduced-motion: reduce) {
+        #job-select, #report-overlay, #pause-menu, #settings-menu { animation: none; }
+      }
+
+      /* Phones: keep the title and menus inside the screen and readable */
+      @media (max-width: 600px) {
+        #title-corner { top: 8px; right: 8px; left: 8px; gap: 6px; }
+        #title-corner button { padding: 6px 8px !important; font-size: 10px !important; }
+        #title-foot { left: 8px; bottom: 8px; }
+        #job-tabs button { padding: 8px 10px !important; font-size: 11px !important; letter-spacing: 1px !important; }
+        #job-select [data-upnext] { flex-wrap: wrap; }
+      }
+
+      /* ==============================================================
+         TOUCH SCREENS (ui/TouchControls.ts adds body.touch-ui)
+         The on-screen controls, and on phones a HUD that fits around them.
+         Everything here only applies with body.touch-ui, so the desktop
+         HUD (and its screenshots) never change.
+           all touch screens   the sticks / buttons, tappable prompt buttons
+           landscape phones    track map between the top pills, smaller
+                               profile panels between the two sticks
+           portrait phones     map under the top pills, panels above the
+                               sticks, the top-of-screen pills stacked
+         Phones must never get anything wider than the screen: a mobile
+         browser then widens the whole page and the controls pinned to the
+         screen edges end up off screen (that hid them before).
+         ============================================================== */
+      #touch-controls {
+        position: fixed; inset: 0; z-index: 30; pointer-events: none; display: none; touch-action: none;
+        --tc-stick: 120px;   /* stick size */
+        --tc-m: 16px;        /* gap from the screen edge */
+        -webkit-user-select: none; user-select: none;
+      }
+      #touch-controls .tc-stick {
+        position: absolute; bottom: calc(var(--tc-m) + env(safe-area-inset-bottom));
+        width: var(--tc-stick); height: var(--tc-stick); border-radius: 50%;
+        border: 2px solid rgba(255,255,255,0.28); background: rgba(16,19,28,0.38);
+        pointer-events: auto; touch-action: none;
+      }
+      #touch-controls .tc-left { left: calc(var(--tc-m) + env(safe-area-inset-left)); }
+      #touch-controls .tc-right { right: calc(var(--tc-m) + env(safe-area-inset-right)); }
+      /* the knob is moved by TouchControls (transform) */
+      #touch-controls .tc-knob { position: absolute; left: 30%; top: 30%; width: 40%; height: 40%;
+        border-radius: 50%; background: rgba(232,160,32,0.6); pointer-events: none; }
+      #touch-controls .tc-stick-label { position: absolute; top: -15px; width: 100%; text-align: center; pointer-events: none;
+        font: 600 9px var(--ui-font); letter-spacing: 1px; color: #ccc; text-shadow: 0 1px 2px #000; }
+      #touch-controls .tc-group { position: absolute; display: flex; gap: 8px; pointer-events: auto; }
+      /* ▲ ▼ ≫ above the left stick, GRIND above the right one */
+      #touch-controls .tc-drive { left: calc(var(--tc-m) + env(safe-area-inset-left));
+        bottom: calc(var(--tc-m) + var(--tc-stick) + 22px + env(safe-area-inset-bottom)); }
+      #touch-controls .tc-grind-wrap { right: calc(var(--tc-m) + env(safe-area-inset-right));
+        bottom: calc(var(--tc-m) + var(--tc-stick) + 22px + env(safe-area-inset-bottom)); }
+      /* camera and pause: small, top right under the progress pill */
+      #touch-controls .tc-sys { right: calc(8px + env(safe-area-inset-right)); top: 52px; flex-direction: column; gap: 6px; }
+      #touch-controls .tc-btn {
+        width: 44px; height: 44px; padding: 0; border-radius: 10px; touch-action: none;
+        border: 1px solid rgba(255,255,255,0.3); background: rgba(16,19,28,0.62);
+        color: #fff; font: 600 16px var(--ui-font); -webkit-tap-highlight-color: transparent;
+      }
+      #touch-controls .tc-btn.on { background: rgba(232,160,32,0.6); }
+      #touch-controls .tc-sys .tc-btn { width: 40px; height: 36px; font-size: 13px; }
+      #touch-controls .tc-grind { width: var(--tc-stick); height: 50px; font-size: 15px; font-weight: 800; letter-spacing: 2px;
+        background: rgba(232,160,32,0.75); color: #15110a; }
+      #touch-controls .tc-grind.on { background: rgba(255,90,20,0.92); color: #fff; box-shadow: 0 0 12px rgba(255,120,30,0.8); }
+      /* Prompt-bar buttons (SPRAY, CRUISE, BACK UP …): only these catch taps, not the whole bar */
+      #prompt-bar .prompt-tap {
+        font: inherit; color: inherit; padding: 4px 8px; margin: -2px 0; border-radius: 8px; touch-action: none;
+        border: 1px solid var(--route-accent); background: rgba(232,160,32,0.18); -webkit-tap-highlight-color: transparent;
+      }
+      #prompt-bar.has-taps .prompt-tap { pointer-events: auto; }
+      body.touch-ui #prompt-bar .keycap { font-size: 10px; }
+      /* Toasts and job events: compact on touch screens (small text, snug
+         padding, no minimum width), so they don't cover half a phone screen */
+      body.touch-ui .toast { min-width: 0; max-width: 220px; gap: 8px; padding: 5px 10px 5px 8px; }
+      body.touch-ui .toast-icon { font-size: 16px; }
+      body.touch-ui .toast-title { font-size: 11px; }
+      body.touch-ui .toast-text { font-size: 10px; line-height: 1.3; }
+      body.touch-ui #event-pill { padding: 4px 10px !important; font-size: 11px !important; gap: 6px !important; line-height: 1.3; }
+
+      /* ---- Landscape phones (short screens) ---- */
+      @media (max-height: 500px) {
+        body.touch-ui #touch-controls { --tc-stick: 100px; --tc-m: 12px; }
+        /* the track map fits between the speed pill and the progress pill */
+        body.touch-ui #track-map { top: 8px !important; width: calc(100vw - 400px) !important; min-width: 220px; height: auto !important; }
+        /* profile panels: smaller, between the two sticks */
+        body.touch-ui #profile-left, body.touch-ui #profile-right { width: min(200px, calc((100vw - 330px) / 2)); height: auto; }
+        body.touch-ui #defect-hint { font-size: 10px !important; }
+        body.touch-ui #center-gauges { min-width: 44px; max-width: 56px; padding: 4px 3px !important; }
+        body.touch-ui #stone-life { white-space: normal !important; text-align: center; }
+        body.touch-ui #prompt-bar, body.touch-ui #control-hint { bottom: calc(min(100px, (100vw - 330px) / 4) + 60px); }
+        body.touch-ui #captions { bottom: calc(min(100px, (100vw - 330px) / 4) + 100px); }
+        /* the left side, top to bottom: NEXT, groove, job event, tips (the sticks own the bottom corners) */
+        body.touch-ui #next-pill { top: 50px; left: 12px; }
+        body.touch-ui #groove-pill { top: 82px; left: 12px; }
+        /* tips: above the prompt bar's row (it's centred, and a long prompt
+           reaches far to the left), at most two lines */
+        body.touch-ui #tip-line { bottom: auto; top: 146px; left: 12px; max-width: 40vw; font-size: 11px; padding: 4px 8px;
+          display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+        /* toasts: top centre, under the track map (clear of the left column and the radio) */
+        body.touch-ui #toast-box { top: 54px; left: 50%; transform: translateX(-50%); align-items: center; }
+        body.touch-ui #goal-line { display: none !important; }
+        /* cards and the radio make room for the camera / pause buttons */
+        body.touch-ui #radio-dispatch, body.touch-ui #kind-card { right: 58px !important; max-width: 36vw; font-size: 11px; }
+        /* job events sit on the left, so they don't run under a card on the right */
+        body.touch-ui #event-pill { left: 12px !important; transform: none !important; top: 110px !important;
+          white-space: normal !important; max-width: calc(50vw - 40px); }
+      }
+
+      /* ---- Portrait phones (narrow screens) ---- */
+      @media (max-width: 500px) {
+        body.touch-ui #touch-controls { --tc-stick: 100px; --tc-m: 12px; }
+        /* ▲ ▼ ≫ and GRIND sit between the two sticks */
+        body.touch-ui #touch-controls .tc-drive { left: 50%; transform: translateX(-50%); gap: 6px;
+          bottom: calc(var(--tc-m) + env(safe-area-inset-bottom)); }
+        body.touch-ui #touch-controls .tc-drive .tc-btn { width: 40px; height: 42px; }
+        body.touch-ui #touch-controls .tc-grind-wrap { right: auto; left: 50%; transform: translateX(-50%);
+          bottom: calc(var(--tc-m) + 50px + env(safe-area-inset-bottom)); }
+        body.touch-ui #touch-controls .tc-grind { width: 132px; }
+        body.touch-ui #touch-controls .tc-sys { top: 92px; }
+        /* the track map gets its own row under the top pills */
+        body.touch-ui #track-map { top: 50px !important; width: calc(100vw - 16px) !important; height: auto !important; }
+        /* profile panels: full width, above the sticks */
+        body.touch-ui #profile-container { bottom: 124px !important; }
+        body.touch-ui #profile-left, body.touch-ui #profile-right { width: calc((100vw - 66px) / 2); height: auto; }
+        body.touch-ui #defect-hint { white-space: normal !important; width: 94vw; text-align: center; font-size: 10px !important; }
+        body.touch-ui #center-gauges { min-width: 44px; max-width: 56px; padding: 4px 3px !important; }
+        body.touch-ui #stone-life { white-space: normal !important; text-align: center; }
+        body.touch-ui #prompt-bar, body.touch-ui #control-hint {
+          bottom: calc(124px + 76px + (100vw - 66px) / 4); white-space: normal; max-width: 96vw; width: max-content; text-align: center; }
+        body.touch-ui #tip-line { left: 8px; right: 8px; max-width: none; bottom: calc(124px + 120px + (100vw - 66px) / 4); }
+        body.touch-ui #captions { bottom: calc(124px + 160px + (100vw - 66px) / 4); white-space: normal; max-width: 94vw; }
+        /* the top of the screen, stacked: map, NEXT, train deadline, combo, groove, events */
+        body.touch-ui #next-pill { top: 92px; left: 8px; }
+        body.touch-ui #deadline-bar { top: 124px !important; }
+        body.touch-ui #combo-pill { top: 156px !important; }
+        body.touch-ui #groove-pill { top: 182px; left: 8px; }
+        body.touch-ui #event-pill { top: 210px !important; white-space: normal !important; max-width: 94vw; width: max-content; }
+        body.touch-ui #radio-dispatch, body.touch-ui #kind-card { top: 250px !important; right: 56px !important; max-width: calc(100vw - 72px); }
+        body.touch-ui #toast-box { top: 250px; left: 8px; }
+        body.touch-ui #goal-line { display: none !important; }
+      }
+    </style>
   </body>
 </html>

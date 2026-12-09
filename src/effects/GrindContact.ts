@@ -2,9 +2,10 @@
  * GrindContact - Visual effects at the point where grindstones meet rail.
  *
  * Creates:
- * 1. A glowing orange/white contact point that follows the grinder
- * 2. A bright point light for dramatic illumination
- * 3. A trail of "freshly ground" markers behind the grinder showing progress
+ * 1. How bright the contact area would light its surroundings (GrindEffects
+ *    adds it into its one grind-area light). The glowing contact patches
+ *    themselves are drawn per stone by SparkSystem.setContactGlow.
+ * 2. A trail of "freshly ground" markers behind the grinder showing progress
  */
 
 import * as THREE from 'three';
@@ -15,15 +16,12 @@ const TRAIL_MAX = 100;
 export class GrindContact {
   readonly group: THREE.Group;
 
-  // The glowing contact mesh
-  private contactGlow: THREE.Mesh;
   /**
    * How brightly the contact point would light its surroundings. Not a real
    * light: GrindEffects adds it into its one grind-area light (every real
    * light costs something on every lit pixel of the whole scene).
    */
   readonly contactLight = { position: new THREE.Vector3(), intensity: 0 };
-  private contactMaterial: THREE.MeshStandardMaterial;
 
   // Trail markers showing where you've ground: ONE instanced mesh with a
   // slot per marker, reused in a ring. (It used to add a new mesh — and a new
@@ -37,29 +35,9 @@ export class GrindContact {
   private lastTrailZ: number = -Infinity;
 
   private active: boolean = false;
-  private pulsePhase: number = 0;
 
   constructor() {
     this.group = new THREE.Group();
-
-    // Contact glow - a small flat disc at the grind point
-    this.contactMaterial = new THREE.MeshStandardMaterial({
-      color: 0xff8800,
-      emissive: 0xff6600,
-      emissiveIntensity: 3,
-      transparent: true,
-      opacity: 0,
-      flatShading: true,
-      side: THREE.DoubleSide,
-      forceSinglePass: true, // see-through + double-sided: draw once, not back-then-front (same look; avoids a shader re-check each draw)
-    });
-    this.contactGlow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.3, 8),
-      this.contactMaterial
-    );
-    this.contactGlow.rotation.x = -Math.PI / 2;
-    this.group.add(this.contactGlow);
-
 
     // Trail material - bright silver to show ground path
     this.trailMaterial = new THREE.MeshStandardMaterial({
@@ -81,21 +59,12 @@ export class GrindContact {
   /** Activate the contact effect at a position */
   setActive(position: THREE.Vector3, pressure: number): void {
     this.active = true;
-    this.contactGlow.position.copy(position);
-    this.contactGlow.position.y += 0.02; // just above rail surface
     this.contactLight.position.copy(position);
     this.contactLight.position.y += 0.3;
 
     // Intensity based on pressure
     const intensity = pressure / 100;
-    this.contactMaterial.opacity = 0.6 + intensity * 0.4;
-    this.contactMaterial.emissiveIntensity = 2 + intensity * 4;
     this.contactLight.intensity = intensity * 5 + Math.random() * 2; // flicker
-
-    // Pulse the contact glow
-    this.pulsePhase += 0.3;
-    const pulse = 0.25 + Math.sin(this.pulsePhase) * 0.08;
-    this.contactGlow.scale.setScalar(pulse + intensity * 0.15);
 
     // Leave trail markers every ~2 meters
     if (Math.abs(position.z - this.lastTrailZ) > 2 || this.lastTrailZ === -Infinity) {
@@ -108,7 +77,6 @@ export class GrindContact {
   setInactive(): void {
     if (!this.active) return;
     this.active = false;
-    this.contactMaterial.opacity = 0;
     this.contactLight.intensity *= 0.5;
   }
 
@@ -127,7 +95,6 @@ export class GrindContact {
   update(dt: number): void {
     if (!this.active) {
       this.contactLight.intensity *= 0.85;
-      this.contactMaterial.opacity *= 0.85;
     }
 
     // Slowly fade the trail's glow over time (all markers share one material,
@@ -140,8 +107,6 @@ export class GrindContact {
 
   dispose(): void {
     this.trail.geometry.dispose();
-    this.contactGlow.geometry.dispose();
-    this.contactMaterial.dispose();
     this.trailMaterial.dispose();
   }
 }

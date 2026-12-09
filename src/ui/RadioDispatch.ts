@@ -30,30 +30,19 @@ export class RadioDispatch {
   private nextIn: number = 10 + Math.random() * 15;
   private messageIndex: number = 0;
   private visible: boolean = false;
+  /** Story calls waiting while the card panel is using this corner */
+  private pending: { from: string; text: string }[] = [];
+  /** The radio stays out of the way until this time (performance.now() ms) */
+  private heldUntil = 0;
 
   constructor() {
     this.container = document.createElement('div');
     this.container.id = 'radio-dispatch';
-    this.container.style.cssText = `
-      position: absolute;
-      top: 70px;
-      right: 16px;
-      width: 260px;
-      background: rgba(0, 20, 0, 0.85);
-      border: 2px solid #338833;
-      padding: 8px 10px;
-      font-family: 'Press Start 2P', monospace;
-      font-size: 7px;
-      color: #44dd44;
-      line-height: 2;
-      pointer-events: none;
-      opacity: 0;
-      transition: opacity 0.5s;
-      z-index: 5;
-    `;
+    // Styled in index.html (#radio-dispatch): same panel look as the rest of the HUD
+    this.container.className = 'ui-panel';
 
     const header = document.createElement('div');
-    header.style.cssText = 'color: #338833; font-size: 6px; letter-spacing: 2px; margin-bottom: 4px;';
+    header.className = 'radio-header';
     header.textContent = 'RADIO';
     this.container.appendChild(header);
 
@@ -72,6 +61,13 @@ export class RadioDispatch {
    */
   update(dt: number, busy = false): void {
     this.timer += dt;
+    // A story call that had to wait: play it as soon as the corner is free
+    if (this.pending.length && performance.now() >= this.heldUntil) {
+      const next = this.pending.shift()!;
+      this.play(next.from, next.text); // (not say(): the play-test logs say() calls once)
+      return;
+    }
+    if (performance.now() < this.heldUntil) return;
 
     if (!this.visible && this.timer >= this.nextIn && !busy) {
       this.showNext();
@@ -86,26 +82,52 @@ export class RadioDispatch {
     }
   }
 
+  /**
+   * Keep the radio out of the way for a while (a card is showing in the same
+   * corner). Calls made meanwhile wait and play afterwards.
+   */
+  holdFor(ms: number): void {
+    this.heldUntil = Math.max(this.heldUntil, performance.now() + ms);
+    this.container.style.opacity = '0';
+    this.visible = false;
+  }
+
   /** Play a specific message now (story beats); it stays up a little longer */
   say(from: string, text: string): void {
-    this.messageEl.innerHTML = `<span style="color: #ffdd88;">[${from}]</span><br>"${text}"`;
+    // The card panel has this corner: wait for it (keep at most two calls)
+    if (performance.now() < this.heldUntil) {
+      if (!this.pending.some((p) => p.text === text)) this.pending.push({ from, text });
+      this.pending = this.pending.slice(-2);
+      return;
+    }
+    this.play(from, text);
+  }
+
+  /**
+   * Called each time a message appears, with how long it stays on screen (s).
+   * Game hooks the radio squelch to it: audio.playRadio(seconds), which also
+   * dips the music while the message shows.
+   */
+  onShow: ((seconds: number) => void) | null = null;
+
+  private play(from: string, text: string): void {
+    this.messageEl.innerHTML = `<span class="radio-from">${from}</span>"${text}"`;
     this.container.style.opacity = '1';
     this.visible = true;
     this.timer = -4; // ~10 s on screen instead of 6
+    this.onShow?.(10);
   }
 
   private showNext(): void {
     const msg = MESSAGES[this.messageIndex % MESSAGES.length];
     this.messageIndex++;
 
-    this.messageEl.innerHTML = `
-      <span style="color: #88ff88;">[${msg.from}]</span><br>
-      "${msg.text}"
-    `;
+    this.messageEl.innerHTML = `<span class="radio-from">${msg.from}</span>"${msg.text}"`;
 
     this.container.style.opacity = '1';
     this.visible = true;
     this.timer = 0;
+    this.onShow?.(6);
   }
 
   private shuffleMessages(): void {

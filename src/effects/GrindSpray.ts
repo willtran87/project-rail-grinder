@@ -14,13 +14,16 @@ import * as THREE from 'three';
 
 const CHIPS = 220;
 const MIST = 260;
-const GROUND_Y = -0.42; // top of the ballast shoulder
+/** Chips land on the ballast this far below the rail top they came from */
+const FLOOR_BELOW_RAIL = 0.3;
 
 interface Cloud {
   points: THREE.Points;
   pos: Float32Array;
   vel: Float32Array;
   life: Float32Array;
+  /** Ballast height under each particle (world y), for the bounce */
+  floor: Float32Array;
   next: number;
 }
 
@@ -30,10 +33,11 @@ function makeCloud(count: number, material: THREE.PointsMaterial): Cloud {
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   const points = new THREE.Points(geo, material);
   points.frustumCulled = false;
-  return { points, pos, vel: new Float32Array(count * 3), life: new Float32Array(count), next: 0 };
+  return { points, pos, vel: new Float32Array(count * 3), life: new Float32Array(count), floor: new Float32Array(count), next: 0 };
 }
 
-export interface SprayPoint { position: THREE.Vector3; forward: THREE.Vector3; right: THREE.Vector3 }
+/** A stone over a rail; side = which rail (-1 left, +1 right) */
+export interface SprayPoint { position: THREE.Vector3; forward: THREE.Vector3; right: THREE.Vector3; side: number }
 
 export class GrindSpray {
   private chips = makeCloud(CHIPS, new THREE.PointsMaterial({ color: 0x8a7a66, size: 0.07, depthWrite: true }));
@@ -48,14 +52,14 @@ export class GrindSpray {
     scene.add(this.chips.points, this.mist.points);
   }
 
-  private spawn(c: Cloud, count: number, at: THREE.Vector3, vx: number, vy: number, vz: number, life: number): void {
+  private spawn(c: Cloud, at: THREE.Vector3, floor: number, vx: number, vy: number, vz: number, life: number): void {
     const n = c.life.length;
     const i = c.next;
     c.next = (c.next + 1) % n;
     c.pos[i * 3] = at.x; c.pos[i * 3 + 1] = at.y; c.pos[i * 3 + 2] = at.z;
     c.vel[i * 3] = vx; c.vel[i * 3 + 1] = vy; c.vel[i * 3 + 2] = vz;
     c.life[i] = life;
-    void count;
+    c.floor[i] = floor;
   }
 
   private _p = new THREE.Vector3();
@@ -63,20 +67,21 @@ export class GrindSpray {
   /** Emit for this frame from each stone (call while grinding) */
   emit(dt: number, stones: SprayPoint[], pressure: number): void {
     this.active = true;
-    const chipRate = 6 * (pressure / 50);    // per stone per second (~32 stones)
-    const mistRate = 2 * (1 + this.wet);
+    const chipRate = 3 * (pressure / 50);    // per stone per second (64 stones)
+    const mistRate = 1 * (1 + this.wet);
     for (const s of stones) {
-      // chips: out to either side of the rail, a little backward
+      const floor = s.position.y - FLOOR_BELOW_RAIL;
+      // chips: flicked off the rail head, mostly outward, a little backward
       let n = chipRate * dt;
       while (n > 0) {
         if (n < 1 && Math.random() > n) break;
         n--;
-        const side = Math.random() < 0.5 ? -1 : 1;
-        this._p.copy(s.position).addScaledVector(s.right, side * 0.8);
+        const side = Math.random() < 0.7 ? s.side : -s.side;
+        this._p.copy(s.position).addScaledVector(s.right, side * 0.12);
         this._p.y += 0.05;
         const out = side * (1 + Math.random() * 2.2);
         const back = -0.5 - Math.random() * 1.5;
-        this.spawn(this.chips, 1, this._p,
+        this.spawn(this.chips, this._p, floor,
           s.right.x * out + s.forward.x * back, 1 + Math.random() * 2, s.right.z * out + s.forward.z * back,
           0.8 + Math.random() * 0.5);
       }
@@ -86,9 +91,9 @@ export class GrindSpray {
         if (n < 1 && Math.random() > n) break;
         n--;
         const side = Math.random() < 0.5 ? -1 : 1;
-        this._p.copy(s.position).addScaledVector(s.right, side * (0.6 + Math.random() * 0.5));
+        this._p.copy(s.position).addScaledVector(s.right, side * (0.1 + Math.random() * 0.4));
         this._p.y += 0.15;
-        this.spawn(this.mist, 1, this._p,
+        this.spawn(this.mist, this._p, floor,
           -s.forward.x * 1.2 + (Math.random() - 0.5) * 0.6, 0.3 + Math.random() * 0.5,
           -s.forward.z * 1.2 + (Math.random() - 0.5) * 0.6, 0.6 + Math.random() * 0.6);
       }
@@ -105,7 +110,7 @@ export class GrindSpray {
 
   private step(c: Cloud, dt: number, gravity: number, bounce: boolean): void {
     let alive = false;
-    const { pos, vel, life } = c;
+    const { pos, vel, life, floor } = c;
     for (let i = 0; i < life.length; i++) {
       if (life[i] <= 0) continue;
       life[i] -= dt;
@@ -115,8 +120,8 @@ export class GrindSpray {
       pos[i * 3] += vel[i * 3] * dt;
       pos[i * 3 + 1] += vel[i * 3 + 1] * dt;
       pos[i * 3 + 2] += vel[i * 3 + 2] * dt;
-      if (bounce && pos[i * 3 + 1] < GROUND_Y && vel[i * 3 + 1] < 0) {
-        pos[i * 3 + 1] = GROUND_Y;
+      if (bounce && pos[i * 3 + 1] < floor[i] && vel[i * 3 + 1] < 0) {
+        pos[i * 3 + 1] = floor[i];
         vel[i * 3 + 1] *= -0.3;
         vel[i * 3] *= 0.4;
         vel[i * 3 + 2] *= 0.4;

@@ -106,11 +106,25 @@ const GHOST_KEY = 'ghosts-v1';
 export function loadGhost(jobId: string): number[] | null {
   return loadJSON<Record<string, number[]>>(GHOST_KEY, {})[jobId] ?? null;
 }
-export function saveGhost(jobId: string, samples: number[]): void {
+/**
+ * @param grinding - optional: one '1' (stones down) or '0' per sample, so
+ *   "Watch best run" can show the sparks in the right places. Kept in its
+ *   own save key, so ghosts saved before it existed still load fine.
+ */
+export function saveGhost(jobId: string, samples: number[], grinding?: string): void {
   const all = loadJSON<Record<string, number[]>>(GHOST_KEY, {});
   // Rounded and capped so a long run can't fill the browser storage
   all[jobId] = samples.slice(0, 2400).map((v) => Math.round(v * 1000) / 1000);
   saveJSON(GHOST_KEY, all);
+  const flags = loadJSON<Record<string, string>>(GHOST_GRIND_KEY, {});
+  if (grinding) flags[jobId] = grinding.slice(0, 2400);
+  else delete flags[jobId];
+  saveJSON(GHOST_GRIND_KEY, flags);
+}
+const GHOST_GRIND_KEY = 'ghost-grinding-v1';
+/** The best run's "stones down" flags ('1'/'0' per sample), or null if not stored */
+export function loadGhostGrinding(jobId: string): string | null {
+  return loadJSON<Record<string, string>>(GHOST_GRIND_KEY, {})[jobId] ?? null;
 }
 /** Where the ghost is `t` seconds into its run */
 export function ghostAt(samples: number[], t: number): number {

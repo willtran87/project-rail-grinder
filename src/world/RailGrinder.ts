@@ -1,22 +1,116 @@
 /**
- * RailGrinder - Detailed rail grinding consist.
- * Extreme geometric and color detail on every surface.
+ * RailGrinder - The rail grinding consist: 9 cars, built from simple boxes
+ * and cylinders, then merged so each car is only a few draw calls.
+ *
+ * Order along the track, front (+z, direction of travel) to back:
+ *
+ *   [lead power car] [generator] [water] [grind ×4] [water] [rear cab]
+ *       +67             +52        +38    +24 +12 0 -12  -26     -42
+ *   (numbers = metres from grinderPosition to the car's centre)
+ *
+ * Each car type has its own outline so you can tell them apart at a glance:
+ *   - lead power car: tall cab with raked windscreen up front, a narrower
+ *     engine hood behind it with walkways and handrails either side
+ *   - generator car: boxy, louvred sides, big radiator housing on the roof
+ *   - water cars: a round tank lying on a flat deck
+ *   - grinding cars: tapered roof, raised deck, and the two stone carriages
+ *     hanging OPEN underneath so you can see the stones meet the rail
+ *   - rear cab: cab facing backward plus a crew section with a row of windows
+ *
+ * Local car axes: x = right, y = up (0 = top of the rail), z = forward.
  */
 
 import * as THREE from 'three';
 import { createTrainBodyTexture, createRoughnessMap } from './ProceduralTextures';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
 
+/** Half the distance between the wheels' running circles (m) */
 const WG = 0.72;
+/** Top of the deck (floor) on every car, metres above the rail */
+const DECK_Y = 1.2;
+
+/**
+ * Where the 8 stones of each grinding car sit along the car (metres from the
+ * car's centre). Two carriages of 4, between the trucks. GrindEffects uses
+ * the same numbers so the sparks come out exactly under the stones.
+ */
+export const STONE_Z = [-3.3, -2.5, -1.7, -0.9, 0.9, 1.7, 2.5, 3.3];
+/** Stones sit over the rail heads: this far either side of the track centre (m) */
+export const STONE_X = 0.8;
+/** Height of the stone pivot when the stones are up (they drop this far onto the rail) */
+const STONE_REST_Y = 0.25;
+/** How far the stone carriages drop while grinding (m) */
+const GRIND_DROP = 0.25;
+/** Centres of the two stone carriages under each grinding car */
+const CARRIAGE_Z = [-2.1, 2.1];
+
+/**
+ * Car numbers painted on the side plates and lit number boards (one row of
+ * the label texture each). Index = car index in `cars`.
+ */
+const CAR_NUMBERS = ['RG 401', 'RG 402', 'RG 403', 'RG 404', 'RG 405', 'RG 406', 'RG 407', 'RG 408', 'RG 409'];
+const LABEL_ROWS = 16;
 
 export interface GrinderCar { group: THREE.Group; offset: number; halfLength: number; }
+
+/**
+ * Grime: darken and brown the paint toward the bottom of each car (where
+ * brake dust, ballast dust and grinding fines collect), plus a little soot on
+ * the roof. Done in the shader from the part's height above the rail, so it
+ * costs nothing extra to draw and works on merged meshes.
+ *
+ * `position.y` in the shader is the height inside the car (the merged meshes
+ * are stored in car space), so the grime stays put however the car moves.
+ */
+function addGrime(mat: THREE.MeshStandardMaterial, name: string): void {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey.bind(mat);
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile.call(mat, shader, renderer);
+    shader.vertexShader = 'varying float vGrimeY;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n  vGrimeY = position.y;');
+    shader.fragmentShader = 'varying float vGrimeY;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>', `#include <color_fragment>
+      // 1 at the bottom of the body, 0 from about 3 m up
+      float grime = 1.0 - smoothstep(0.9, 3.1, vGrimeY);
+      // a little exhaust soot on the roofs
+      float soot = smoothstep(3.5, 4.3, vGrimeY) * 0.35;
+      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.58, 0.5, 0.41), grime * 0.85);
+      diffuseColor.rgb *= 1.0 - soot;`);
+  };
+  // A different shader from the un-grimed version: give it its own cache key
+  mat.customProgramCacheKey = () => prevKey() + '|grime-' + name;
+}
+
+/** Texture with every car number on it (rows), for side plates and number boards */
+function createLabelTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 32 * LABEL_ROWS;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#111111';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.font = 'bold 22px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  CAR_NUMBERS.forEach((text, row) => {
+    const y = row * 32;
+    ctx.strokeStyle = '#d8c060';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(3, y + 3, canvas.width - 6, 26);
+    ctx.fillStyle = '#f4f0e0';
+    ctx.fillText(text, canvas.width / 2, y + 17);
+  });
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 export class RailGrinder {
   readonly cars: GrinderCar[] = [];
   readonly group: THREE.Group;
-  private beacons: THREE.Mesh[] = [];
   private beaconPhase = 0;
-  /** One group per grinding car holding its 8 stone modules (they drop together) */
+  /** One group per grinding car holding its two stone carriages (they drop together) */
   private grindModules: THREE.Object3D[] = [];
   /**
    * The stones themselves, one group per rail per grinding car, pivoting on
@@ -30,46 +124,60 @@ export class RailGrinder {
   private hop = 0;
   /** Shared by every car: plain colours are stored per vertex (see bakeStatic) */
   private vertexMat = createVertexPbrMaterial();
+  /** Same, without grime: for the stones (their height isn't car height) */
+  private stoneMat = createVertexPbrMaterial();
   private grindModuleRestY: number[] = [];
   private _grinding = false;
   private m: Record<string, THREE.Material>;
+  /** Which car is being built (picks its number on the label texture) */
+  private carIndex = 0;
 
   constructor() {
     this.group = new THREE.Group();
     const bodyTex = createTrainBodyTexture('#eed202', 512, 256, {});
     const roughTex = createRoughnessMap();
+    const labelTex = createLabelTexture();
 
     this.m = {
       body: new THREE.MeshStandardMaterial({ color: 0xeed202, metalness: 0.15, roughness: 0.55, map: bodyTex, roughnessMap: roughTex }),
       bodyDk: new THREE.MeshStandardMaterial({ color: 0xccb502, metalness: 0.12, roughness: 0.6 }),
       frame: new THREE.MeshStandardMaterial({ color: 0x1e1e1e, metalness: 0.5, roughness: 0.7 }),
       fmid: new THREE.MeshStandardMaterial({ color: 0x3a3a3a, metalness: 0.35, roughness: 0.65 }),
+      // roof equipment housings: lighter weathered grey so they read against the sky
+      roofGear: new THREE.MeshStandardMaterial({ color: 0x8a8a84, metalness: 0.1, roughness: 0.8 }),
+      grille: new THREE.MeshStandardMaterial({ color: 0x141414, metalness: 0.3, roughness: 0.8 }),
       pipe: new THREE.MeshStandardMaterial({ color: 0x9a9a9a, metalness: 0.7, roughness: 0.3 }),
-      win: new THREE.MeshStandardMaterial({ color: 0x7ab8dd, emissive: 0x1a3344, metalness: 0.9, roughness: 0.1 }),
+      win: new THREE.MeshStandardMaterial({ color: 0x3a5c74, emissive: 0x101e28, metalness: 0.9, roughness: 0.1 }),
       skirt: new THREE.MeshStandardMaterial({ color: 0x121212, roughness: 0.95 }),
       rail: new THREE.MeshStandardMaterial({ color: 0xddcc00, metalness: 0.2, roughness: 0.45 }),
       hl: new THREE.MeshStandardMaterial({ color: 0xffffee, emissive: 0xffff88, emissiveIntensity: 3 }),
       beacon: new THREE.MeshStandardMaterial({ color: 0xffaa00, emissive: 0xffaa00, emissiveIntensity: 1, transparent: true, opacity: 0.9 }),
       red: new THREE.MeshStandardMaterial({ color: 0xcc1111 }),
       white: new THREE.MeshStandardMaterial({ color: 0xe8e8e8 }),
-      blue: new THREE.MeshStandardMaterial({ color: 0x1a3366, metalness: 0.2, roughness: 0.5 }),
-      green: new THREE.MeshStandardMaterial({ color: 0x228833, metalness: 0.4, roughness: 0.5 }),
       redPipe: new THREE.MeshStandardMaterial({ color: 0xbb2222, metalness: 0.4, roughness: 0.5 }),
       orange: new THREE.MeshStandardMaterial({ color: 0xdd6600, metalness: 0.15, roughness: 0.5 }),
-      rust: new THREE.MeshStandardMaterial({ color: 0x6b4a30, metalness: 0.3, roughness: 0.85, transparent: true, opacity: 0.5 }),
-      soot: new THREE.MeshStandardMaterial({ color: 0x222222, metalness: 0.15, roughness: 0.9 }),
-      inst: new THREE.MeshStandardMaterial({ color: 0x113322, emissive: 0x112211, emissiveIntensity: 0.3, metalness: 0.5, roughness: 0.3 }),
-      led: new THREE.MeshStandardMaterial({ color: 0x00ff44, emissive: 0x00ff44, emissiveIntensity: 0.4 }),
-      exit: new THREE.MeshStandardMaterial({ color: 0x00aa44, emissive: 0x00aa44, emissiveIntensity: 0.2 }),
-      nb: new THREE.MeshStandardMaterial({ color: 0xffffcc, emissive: 0xaaaa55, emissiveIntensity: 0.3 }),
-      redLt: new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.5 }),
+      redLt: new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.8 }),
       wheel: new THREE.MeshStandardMaterial({ color: 0x2a2a2a, metalness: 0.85, roughness: 0.3 }),
       lens: new THREE.MeshStandardMaterial({ color: 0x44aa66, emissive: 0x22aa44, emissiveIntensity: 0.3 }),
+      // Grinding stones: safety-orange motor housings (so they read from far
+      // away), grey abrasive wheel, polished steel face
+      motor: new THREE.MeshStandardMaterial({ color: 0xe0620e, metalness: 0.3, roughness: 0.45 }),
+      stone: new THREE.MeshStandardMaterial({ color: 0x6e655c, metalness: 0.1, roughness: 0.95 }),
+      // Car numbers: one texture for all cars (each plate uses its own row).
+      // Slightly self-lit so the number boards read at night.
+      label: new THREE.MeshStandardMaterial({ map: labelTex, emissiveMap: labelTex, emissive: 0xffffff, emissiveIntensity: 0.35, roughness: 0.6 }),
     };
+    // Grime toward the bottom of every car (body paint, trim, and all the
+    // plain parts merged into the shared per-vertex material)
+    addGrime(this.vertexMat, 'parts');
+    addGrime(this.m.body as THREE.MeshStandardMaterial, 'body');
+    addGrime(this.m.bodyDk as THREE.MeshStandardMaterial, 'trim');
 
     this.bodyTex = bodyTex;
-    this.buildCab(-42); this.buildWater(-26); this.buildGrind(-12); this.buildGrind(0);
-    this.buildGrind(12); this.buildGrind(24); this.buildWater(38); this.buildGen(52); this.buildCrew(67);
+    // Built back to front: the order (and so the index in `cars`) matters to
+    // setUpgrades and the car numbers
+    this.buildRearCab(-42); this.buildWater(-26); this.buildGrind(-12); this.buildGrind(0);
+    this.buildGrind(12); this.buildGrind(24); this.buildWater(38); this.buildGen(52); this.buildLead(67);
   }
 
   setGrinding(a: boolean) { this._grinding = a; }
@@ -104,9 +212,9 @@ export class RailGrinder {
 
   /**
    * Show the bought upgrades on the consist:
-   *   cooling     - radiator units on the water cars' roofs (one per level)
+   *   cooling     - radiator units on the water cars' tank tops (one per level)
    *   compound    - orange "hard-cut" stripes along the grinding cars
-   *   wideStones  - hazard-striped skirt plates by the stones
+   *   wideStones  - hazard-striped plates along the stone carriages
    */
   setUpgrades(levels: { cooling: number; compound: number; wideStones: number }): void {
     this.upgradeParts ??= this.buildUpgradeParts();
@@ -134,9 +242,10 @@ export class RailGrinder {
       const radiator: THREE.Object3D[] = [];
       for (const car of water) {
         radiator.push(make(car, (g) => {
-          this.B(g, 1.3, 0.32, 1.1, this.m.fmid, 0, 3.95, z);
-          this.C(g, 0.38, 0.38, 0.06, 14, this.m.frame, 0, 4.13, z);
-          this.C(g, 0.06, 0.06, 0.08, 8, this.m.pipe, 0, 4.18, z);
+          // sits on the catwalk along the top of the tank
+          this.B(g, 1.3, 0.32, 1.1, this.m.roofGear, 0, 4.11, z);
+          this.C(g, 0.38, 0.38, 0.06, 14, this.m.frame, 0, 4.29, z);
+          this.C(g, 0.06, 0.06, 0.08, 8, this.m.pipe, 0, 4.34, z);
         }));
       }
       cooling.push(radiator);
@@ -144,16 +253,18 @@ export class RailGrinder {
       const stripe: THREE.Object3D[] = [];
       for (const car of grind) {
         stripe.push(make(car, (g) => {
-          for (const s of [-1, 1]) this.B(g, 0.03, 0.07, 9, this.m.orange, s * 1.56, 1.75 - level * 0.12, 0);
+          for (const s of [-1, 1]) this.B(g, 0.03, 0.07, 10, this.m.orange, s * 1.515, 1.75 - level * 0.12, 0);
         }));
       }
       compound.push(stripe);
 
+      // Hazard plates hang just under the deck edge, above the stones (so
+      // they don't hide them)
       const skirt: THREE.Object3D[] = [];
       for (const car of grind) {
         skirt.push(make(car, (g) => {
           for (const s of [-1, 1]) for (let k = 0; k < 4; k++) {
-            this.B(g, 0.04, 0.22, 0.5, (k + level) % 2 ? this.m.frame : this.m.orange, s * 1.62, 0.62, -3.6 + level * 0.6 + k * 2.2);
+            this.B(g, 0.04, 0.16, 0.5, (k + level) % 2 ? this.m.frame : this.m.orange, s * 1.5, 0.86, -3.6 + level * 0.6 + k * 2.2);
           }
         }));
       }
@@ -161,6 +272,7 @@ export class RailGrinder {
     }
     return { cooling, compound, wideStones: wide };
   }
+
   /**
    * @param darkness - 0 (day) .. 1 (night): beacons flash brighter in the dark
    */
@@ -175,9 +287,9 @@ export class RailGrinder {
     (this.m.hl as THREE.MeshStandardMaterial).emissiveIntensity = 2 + darkness * 4;
     this.hop = Math.max(0, this.hop - dt);
     const hopUp = this.hop > 0 ? Math.sin((this.hop / 0.35) * Math.PI) * 0.12 : 0;
-    const drop = this._grinding ? 0.25 - hopUp : 0;
+    const drop = this._grinding ? GRIND_DROP - hopUp : 0;
     for (let i = 0; i < this.grindModules.length; i++)
-      this.grindModules[i].position.y += (this.grindModuleRestY[i] - drop - this.grindModules[i].position.y) * 6 * dt;
+      this.grindModules[i].position.y += (this.grindModuleRestY[i] - drop - this.grindModules[i].position.y) * Math.min(1, 6 * dt);
     // Stones: tilt to the set angle (a little less than the game's ±40°, so
     // they stay over the rail) and lift clear when their pressure is off
     const k = Math.min(1, dt * 8);
@@ -190,138 +302,246 @@ export class RailGrinder {
     }
   }
 
-  // ---- Primitives ----
-  private B(g: THREE.Group, w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) {
+  // ---- Primitives (each makes one small mesh; reg() merges them later) ----
+  /** Box: size w × h × d, centred at x, y, z */
+  private B(g: THREE.Object3D, w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) {
     const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.castShadow = true; g.add(o); return o;
   }
-  private C(g: THREE.Group, rt: number, rb: number, h: number, s: number, m: THREE.Material, x: number, y: number, z: number, rx = 0, rz = 0) {
+  /** Cylinder: top/bottom radius, height h (along y before rotating), s sides */
+  private C(g: THREE.Object3D, rt: number, rb: number, h: number, s: number, m: THREE.Material, x: number, y: number, z: number, rx = 0, rz = 0) {
     const o = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, s), m); o.position.set(x, y, z); o.rotation.x = rx; o.rotation.z = rz; o.castShadow = true; g.add(o); return o;
   }
-  private S(g: THREE.Group, r: number, s: number, m: THREE.Material, x: number, y: number, z: number) {
+  private S(g: THREE.Object3D, r: number, s: number, m: THREE.Material, x: number, y: number, z: number) {
     const o = new THREE.Mesh(new THREE.SphereGeometry(r, s, s), m); o.position.set(x, y, z); g.add(o); return o;
+  }
+  /** Cylinder lying along the car (z axis) */
+  private CZ(g: THREE.Object3D, r: number, len: number, s: number, m: THREE.Material, x: number, y: number, z: number) {
+    return this.C(g, r, r, len, s, m, x, y, z, Math.PI / 2, 0);
   }
 
   // ---- Reusable assemblies ----
-  private trucks(g: THREE.Group, len: number) {
-    const wG = new THREE.CylinderGeometry(0.45, 0.45, 0.15, 20);
-    const wM = this.m.wheel; // shared, so all wheels merge into one draw call
-    for (const tz of [-len * 0.35, len * 0.35]) {
-      // Sideframes
-      this.B(g, 2.5, 0.12, 1.6, this.m.frame, 0, 0.28, tz);
-      this.B(g, 2.8, 0.08, 0.3, this.m.fmid, 0, 0.42, tz);
-      // Wheels, axles, hubs
-      for (const wz of [-0.55, 0.55]) {
-        for (const s of [-1, 1]) {
-          const w = new THREE.Mesh(wG, wM); w.rotation.x = Math.PI / 2; w.position.set(s * WG, 0.45, tz + wz); g.add(w);
-          this.C(g, 0.18, 0.18, 0.03, 12, this.m.pipe, s * WG, 0.45, tz + wz, Math.PI / 2, 0);
-        }
-        this.C(g, 0.05, 0.05, 1.5, 8, this.m.frame, 0, 0.45, tz + wz, 0, Math.PI / 2);
+
+  /**
+   * Underframe: the steel deck everything stands on, with a trim strip along
+   * the edge, buffer beams at the ends and corner steps.
+   */
+  private deck(g: THREE.Group, len: number) {
+    // main frame and side sills
+    this.B(g, 3.1, 0.22, len, this.m.frame, 0, DECK_Y - 0.11, 0);
+    for (const s of [-1, 1]) this.B(g, 0.05, 0.1, len - 0.2, this.m.bodyDk, s * 1.56, DECK_Y - 0.08, 0);
+    // buffer (end) beams with yellow/black hazard stripes
+    for (const e of [-1, 1]) {
+      this.B(g, 3.0, 0.3, 0.12, this.m.frame, 0, DECK_Y - 0.2, e * (len / 2 - 0.06));
+      for (let i = 0; i < 5; i++) {
+        const st = this.B(g, 0.22, 0.07, 0.02, this.m.rail, -1.0 + i * 0.5, DECK_Y - 0.2, e * (len / 2 + 0.01));
+        st.rotation.z = 0.6;
       }
-      // Springs, brake beam, snubbers
-      for (const sx of [-0.7, -0.3, 0.3, 0.7]) this.C(g, 0.06, 0.06, 0.14, 8, this.m.pipe, sx, 0.38, tz);
-      this.B(g, 1.8, 0.04, 0.05, this.m.frame, 0, 0.34, tz + 0.3);
-      this.B(g, 1.8, 0.04, 0.05, this.m.frame, 0, 0.34, tz - 0.3);
-      // Brake cylinders
-      this.C(g, 0.06, 0.06, 0.25, 8, this.m.fmid, 0.8, 0.35, tz, 0, Math.PI / 2);
-      this.C(g, 0.06, 0.06, 0.25, 8, this.m.fmid, -0.8, 0.35, tz, 0, Math.PI / 2);
     }
-    // Air reservoirs
-    this.C(g, 0.1, 0.1, 2.5, 12, this.m.fmid, 0.9, 0.55, 0, 0, Math.PI / 2);
-    this.C(g, 0.08, 0.08, 1.5, 10, this.m.fmid, -0.9, 0.55, 0, 0, Math.PI / 2);
-    // Colored brake/air pipes
-    this.C(g, 0.025, 0.025, len * 0.85, 6, this.m.green, 0.6, 0.58, 0, Math.PI / 2, 0);
-    this.C(g, 0.02, 0.02, len * 0.85, 6, this.m.redPipe, -0.6, 0.58, 0, Math.PI / 2, 0);
-    this.C(g, 0.02, 0.02, len * 0.8, 4, this.m.pipe, 1.25, 0.6, 0, Math.PI / 2, 0);
-    this.C(g, 0.02, 0.02, len * 0.8, 4, this.m.pipe, -1.25, 0.6, 0, Math.PI / 2, 0);
+    // corner steps (two treads hanging under the deck) + grab irons
+    for (const e of [-1, 1]) for (const s of [-1, 1]) {
+      const z = e * (len / 2 - 0.35);
+      for (const y of [DECK_Y - 0.45, DECK_Y - 0.8]) this.B(g, 0.4, 0.03, 0.3, this.m.fmid, s * 1.38, y, z);
+      for (const dz of [-0.16, 0.16]) this.B(g, 0.03, 0.75, 0.03, this.m.fmid, s * 1.58, DECK_Y - 0.5, z + dz);
+      this.C(g, 0.015, 0.015, 0.7, 4, this.m.rail, s * 1.6, DECK_Y + 0.5, e * (len / 2 - 0.15));
+    }
+  }
+
+  /** One truck (bogie): two wheelsets, side frames, bolster, springs, brakes */
+  private truck(g: THREE.Group, tz: number, halfBase = 0.9) {
+    const wG = new THREE.CylinderGeometry(0.45, 0.45, 0.14, 18);
+    for (const s of [-1, 1]) {
+      // side frame outside the wheels
+      this.B(g, 0.12, 0.3, halfBase * 2 + 0.7, this.m.frame, s * 0.98, 0.52, tz);
+      // coil springs in the middle of the side frame
+      for (const dz of [-0.18, 0.18]) this.C(g, 0.08, 0.08, 0.22, 8, this.m.pipe, s * 0.98, 0.76, tz + dz);
+      for (const wz of [-halfBase, halfBase]) {
+        // axle box
+        this.B(g, 0.2, 0.22, 0.26, this.m.fmid, s * 0.98, 0.46, tz + wz);
+        // wheel: a cylinder turned so its flat face points sideways
+        const w = new THREE.Mesh(wG, this.m.wheel); w.rotation.z = Math.PI / 2;
+        w.position.set(s * WG, 0.45, tz + wz); w.castShadow = true; g.add(w);
+        this.C(g, 0.2, 0.2, 0.02, 12, this.m.pipe, s * (WG + 0.075), 0.45, tz + wz, 0, Math.PI / 2);
+        // brake shoe
+        this.B(g, 0.08, 0.3, 0.1, this.m.fmid, s * WG, 0.45, tz + wz + (wz > 0 ? 0.5 : -0.5));
+      }
+    }
+    for (const wz of [-halfBase, halfBase]) this.C(g, 0.06, 0.06, 1.7, 8, this.m.frame, 0, 0.45, tz + wz, 0, Math.PI / 2);
+    // bolster: the beam the car body sits on
+    this.B(g, 2.1, 0.22, 0.5, this.m.fmid, 0, 0.82, tz);
+    this.B(g, 0.6, 0.18, 0.6, this.m.frame, 0, DECK_Y - 0.3, tz);
   }
 
   private coupler(g: THREE.Group, z: number, d: number) {
-    this.B(g, 0.5, 0.3, 0.5, this.m.frame, 0, 0.65, z);
-    this.B(g, 0.25, 0.2, 0.4, this.m.fmid, 0, 0.65, z + d * 0.2);
-    this.B(g, 0.35, 0.25, 0.2, this.m.fmid, 0, 0.65, z + d * 0.5);
-    this.C(g, 0.025, 0.025, 0.3, 4, this.m.fmid, -0.2, 0.45, z + d * 0.4, 0.3, 0);
-    this.C(g, 0.025, 0.025, 0.3, 4, this.m.fmid, 0.2, 0.45, z + d * 0.4, 0.3, 0);
-    // Glad hand air hoses
-    this.C(g, 0.03, 0.02, 0.2, 6, this.m.frame, -0.3, 0.55, z + d * 0.6, 0.5, 0);
-    this.C(g, 0.03, 0.02, 0.2, 6, this.m.frame, 0.3, 0.55, z + d * 0.6, 0.5, 0);
+    const y = DECK_Y - 0.32;
+    this.B(g, 0.5, 0.3, 0.5, this.m.frame, 0, y, z);
+    this.B(g, 0.25, 0.2, 0.4, this.m.fmid, 0, y, z + d * 0.2);
+    this.B(g, 0.35, 0.25, 0.2, this.m.fmid, 0, y, z + d * 0.5);
+    // glad hand air hoses
+    this.C(g, 0.03, 0.02, 0.3, 6, this.m.frame, -0.35, y - 0.15, z + d * 0.4, 0.5, 0);
+    this.C(g, 0.03, 0.02, 0.3, 6, this.m.frame, 0.35, y - 0.15, z + d * 0.4, 0.5, 0);
   }
 
-  private ladder(g: THREE.Group, x: number, z: number) {
-    for (const dx of [-0.12, 0.12]) this.C(g, 0.015, 0.015, 2, 4, this.m.rail, x + dx, 1.5, z);
-    for (let y = 0.8; y <= 2.2; y += 0.28) this.C(g, 0.012, 0.012, 0.24, 4, this.m.rail, x, y, z, 0, Math.PI / 2);
+  /** Ladder up the side of a car, from the deck to height `top` */
+  private ladder(g: THREE.Group, x: number, z: number, top: number) {
+    const h = top - DECK_Y;
+    for (const dz of [-0.17, 0.17]) this.C(g, 0.018, 0.018, h, 4, this.m.rail, x, DECK_Y + h / 2, z + dz);
+    for (let y = DECK_Y + 0.3; y < top - 0.05; y += 0.3) this.CZ(g, 0.014, 0.34, 4, this.m.rail, x, y, z);
   }
 
-  private handrails(g: THREE.Group, len: number, h: number) {
+  /** Handrail along a walkway: a top rail on posts standing on `base`, from z0 to z1 */
+  private handrail(g: THREE.Group, x: number, z0: number, z1: number, top = DECK_Y + 1.0, base = DECK_Y) {
+    const len = z1 - z0;
+    this.CZ(g, 0.02, len, 6, this.m.rail, x, top, (z0 + z1) / 2);
+    if (top - base > 0.6) this.CZ(g, 0.015, len, 4, this.m.rail, x, top - 0.45, (z0 + z1) / 2);
+    const n = Math.max(1, Math.round(len / 1.6));
+    for (let i = 0; i <= n; i++) this.B(g, 0.03, top - base, 0.03, this.m.rail, x, (top + base) / 2, z0 + (len / n) * i);
+  }
+
+  /** Vertical grab irons on a wall (x = wall surface) */
+  private grabIrons(g: THREE.Group, x: number, zs: number[], y = DECK_Y + 0.9) {
+    for (const z of zs) this.C(g, 0.015, 0.015, 0.6, 4, this.m.rail, x, y, z);
+  }
+
+  /**
+   * Panel seams on both side walls: thin dark joints every `n`th of the
+   * length, and one horizontal joint. Tiny, but they break up the big flat
+   * paint areas so the cars stop looking like one block.
+   */
+  private seams(g: THREE.Group, x: number, z0: number, z1: number, y0: number, y1: number, n: number) {
+    const sp = (z1 - z0) / n;
     for (const s of [-1, 1]) {
-      this.C(g, 0.018, 0.018, len, 6, this.m.rail, s * 1.62, h, 0, Math.PI / 2, 0);
-      const n = Math.floor(len / 1.8);
-      for (let i = 0; i <= n; i++) this.B(g, 0.02, 0.5, 0.02, this.m.rail, s * 1.62, h - 0.25, -len / 2 + (len / n) * i);
+      for (let i = 1; i < n; i++) this.B(g, 0.02, y1 - y0, 0.035, this.m.fmid, s * x, (y0 + y1) / 2, z0 + sp * i);
+      this.B(g, 0.02, 0.03, z1 - z0, this.m.fmid, s * x, y0 + (y1 - y0) * 0.62, (z0 + z1) / 2);
     }
   }
 
-  private endStripes(g: THREE.Group, z: number) {
-    for (let i = 0; i < 6; i++) this.B(g, 0.22, 1.6, 0.025, i % 2 === 0 ? this.m.red : this.m.white, -1.2 + i * 0.5, 1.8, z);
+  /** Louvred grille panel on both sides: dark backing + horizontal slats */
+  private louvres(g: THREE.Group, x: number, z: number, y: number, w: number, h: number) {
+    for (const s of [-1, 1]) {
+      this.B(g, 0.02, h, w, this.m.grille, s * x, y, z);
+      for (let yy = y - h / 2 + 0.08; yy < y + h / 2 - 0.04; yy += 0.11) {
+        const slat = this.B(g, 0.05, 0.03, w - 0.06, this.m.fmid, s * (x + 0.02), yy, z);
+        slat.rotation.x = 0; slat.rotation.z = s * 0.5;
+      }
+    }
+  }
+
+  /** Red/white chevron stripes across an end face (the classic MOW warning end) */
+  private endStripes(g: THREE.Group, z: number, y: number, h: number) {
+    for (let i = 0; i < 6; i++) this.B(g, 0.45, h, 0.025, i % 2 === 0 ? this.m.red : this.m.white, -1.25 + i * 0.5, y, z);
   }
 
   private beacon(g: THREE.Group, x: number, y: number, z: number) {
-    this.C(g, 0.07, 0.09, 0.05, 12, this.m.frame, x, y - 0.03, z);
-    const bm = this.S(g, 0.1, 12, this.m.beacon, x, y + 0.05, z); this.beacons.push(bm);
+    this.C(g, 0.08, 0.1, 0.06, 12, this.m.frame, x, y - 0.03, z);
+    this.S(g, 0.11, 12, this.m.beacon, x, y + 0.06, z);
   }
 
-  private steps(g: THREE.Group, len: number) {
-    for (const z of [-len / 2, len / 2]) for (const s of [-1, 1]) {
-      this.B(g, 0.45, 0.03, 0.25, this.m.fmid, s * 1.4, 0.7, z);
-      this.B(g, 0.45, 0.03, 0.25, this.m.fmid, s * 1.4, 0.45, z);
+  /** Air horns: a little cluster of trumpets on a stand */
+  private horns(g: THREE.Group, x: number, y: number, z: number, dir: number) {
+    this.B(g, 0.08, 0.15, 0.08, this.m.fmid, x, y + 0.07, z);
+    for (const [dx, l] of [[-0.12, 0.42], [0, 0.32], [0.12, 0.5]]) {
+      this.C(g, 0.06, 0.025, l, 10, this.m.pipe, x + dx, y + 0.18, z + dir * l / 2, Math.PI / 2 * dir, 0);
     }
   }
 
-  private warnStripes(g: THREE.Group, len: number) {
-    for (let z = -len / 2 + 0.3; z < len / 2; z += 0.45)
-      for (const s of [-1, 1]) { const st = this.B(g, 0.02, 0.13, 0.18, this.m.frame, s * 1.65, 0.88, z); st.rotation.z = s * 0.7; }
-  }
-
-  private rivets(g: THREE.Group, x: number, yStart: number, yEnd: number, z: number) {
-    for (let y = yStart; y <= yEnd; y += 0.3)
-      this.S(g, 0.015, 4, this.m.pipe, x, y, z);
-  }
-
-  private sidePanelLines(g: THREE.Group, len: number, yBot: number, yTop: number, count: number) {
-    const sp = len / count;
-    for (let i = 1; i < count; i++) {
-      const z = -len / 2 + sp * i;
-      for (const s of [-1, 1]) {
-        this.B(g, 0.015, yTop - yBot - 0.2, 0.01, this.m.fmid, s * 1.65, (yBot + yTop) / 2, z);
-        this.rivets(g, s * 1.65, yBot + 0.2, yTop - 0.2, z);
-      }
-    }
-    // Horizontal seam
-    const midY = (yBot + yTop) * 0.45;
-    for (const s of [-1, 1]) this.B(g, 0.01, 0.01, len - 0.5, this.m.fmid, s * 1.65, midY, 0);
-  }
-
-  /** Add visible light fixture meshes to a car (no actual Three.js lights — those are managed by Game.ts) */
-  private addCarLighting(g: THREE.Group, len: number): void {
-    // Visible light housing meshes at each end (cosmetic only)
-    for (const z of [-len / 2 + 1, len / 2 - 1]) {
-      this.B(g, 0.12, 0.08, 0.08, this.m.frame, 0, 2.6, z);
-      this.B(g, 0.08, 0.05, 0.02, this.m.hl, 0, 2.6, z > 0 ? z + 0.05 : z - 0.05);
-    }
-    // Side light housings (cosmetic)
+  /** Car number plate on both sides (uses this car's row of the label texture) */
+  private sidePlates(g: THREE.Group, x: number, y: number, z: number, w = 1.1) {
     for (const s of [-1, 1]) {
-      this.B(g, 0.08, 0.06, 0.06, this.m.frame, s * 1.65, 1.8, 0);
-      this.B(g, 0.05, 0.04, 0.02, this.m.hl, s * 1.65, 1.8, s * 0.04);
+      const p = this.label(g, w, w / 8, x * s + s * 0.012, y, z);
+      p.rotation.y = s * Math.PI / 2;
     }
+  }
+
+  /** A flat plate showing this car's number (lit number board) */
+  private label(g: THREE.Group, w: number, h: number, x: number, y: number, z: number) {
+    const geo = new THREE.PlaneGeometry(w, h);
+    // point the UVs at this car's row of the label texture
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+    const v0 = 1 - (this.carIndex + 1) / LABEL_ROWS, v1 = 1 - this.carIndex / LABEL_ROWS;
+    for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) > 0.5 ? v1 : v0);
+    const o = new THREE.Mesh(geo, this.m.label); o.position.set(x, y, z); g.add(o); return o;
+  }
+
+  private exhaust(g: THREE.Group, x: number, y: number, z: number, h: number) {
+    const pts = [new THREE.Vector2(0.16, 0), new THREE.Vector2(0.12, h * 0.2), new THREE.Vector2(0.11, h * 0.6), new THREE.Vector2(0.13, h * 0.85), new THREE.Vector2(0.18, h)];
+    const m = new THREE.Mesh(new THREE.LatheGeometry(pts, 12), this.m.fmid); m.position.set(x, y, z); m.castShadow = true; g.add(m);
+    this.C(g, 0.15, 0.15, 0.02, 10, this.m.skirt, x, y + h - 0.005, z); // sooty opening
+  }
+
+  /** Round radiator fan in a grille on a roof */
+  private fan(g: THREE.Group, x: number, y: number, z: number, r: number) {
+    this.C(g, r + 0.05, r + 0.05, 0.06, 18, this.m.fmid, x, y, z);
+    this.C(g, r, r, 0.07, 18, this.m.grille, x, y + 0.01, z);
+    for (const a of [0, Math.PI / 3, (2 * Math.PI) / 3]) { const bl = this.B(g, r * 1.9, 0.02, 0.07, this.m.fmid, x, y + 0.05, z); bl.rotation.y = a; }
+    this.C(g, 0.08, 0.08, 0.08, 8, this.m.frame, x, y + 0.05, z);
+  }
+
+  /** Small sealed lamp (headlight / work light) with a black housing */
+  private lamp(g: THREE.Group, x: number, y: number, z: number, dir: number, w = 0.26, h = 0.2) {
+    this.B(g, w + 0.08, h + 0.08, 0.12, this.m.frame, x, y, z);
+    this.B(g, w, h, 0.03, this.m.hl, x, y, z + dir * 0.06);
+  }
+
+  /**
+   * A driving cab at one end of a car. dir = +1: windscreen faces forward
+   * (+z); dir = -1: faces backward. Occupies |z| from 4.4 to 7.6.
+   */
+  private cab(g: THREE.Group, dir: 1 | -1) {
+    const face = dir * 7.6;
+    const top = 3.95;
+    // the cab box and an overhanging roof cap in the trim colour
+    this.B(g, 3.0, top - DECK_Y, 3.2, this.m.body, 0, (top + DECK_Y) / 2, dir * 6.0);
+    this.B(g, 3.12, 0.12, 3.34, this.m.bodyDk, 0, top + 0.04, dir * 6.0);
+    // windscreen: two raked panes in a black surround, with a centre post
+    this.B(g, 2.8, 1.0, 0.04, this.m.frame, 0, 3.2, face + dir * 0.02);
+    for (const x of [-0.68, 0.68]) {
+      const w = this.B(g, 1.22, 0.82, 0.04, this.m.win, x, 3.2, face + dir * 0.05);
+      w.rotation.x = -dir * 0.16; // tops lean back toward the cab
+      this.B(g, 0.5, 0.02, 0.02, this.m.frame, x - 0.1, 2.86, face + dir * 0.08); // wiper
+    }
+    // sun visor over the windscreen
+    this.B(g, 2.8, 0.05, 0.3, this.m.frame, 0, 3.7, face + dir * 0.14);
+    // side windows: a big sliding window and a small one, both sides
+    for (const s of [-1, 1]) {
+      this.B(g, 0.04, 0.75, 1.1, this.m.frame, s * 1.505, 3.15, dir * 6.6);
+      this.B(g, 0.04, 0.65, 1.0, this.m.win, s * 1.52, 3.15, dir * 6.6);
+      this.B(g, 0.04, 0.6, 0.7, this.m.win, s * 1.52, 3.15, dir * 5.2);
+      // cab door below/behind the windows
+      this.B(g, 0.025, 1.9, 0.75, this.m.bodyDk, s * 1.51, DECK_Y + 1.0, dir * 4.9);
+      this.B(g, 0.03, 0.12, 0.03, this.m.pipe, s * 1.53, DECK_Y + 1.0, dir * 4.65);
+    }
+    // end face: lit number boards up top, twin headlights, red markers, chevrons
+    for (const x of [-1.05, 1.05]) this.label(g, 0.7, 0.18, x, 3.82, face + dir * 0.17).rotation.y = dir > 0 ? 0 : Math.PI;
+    for (const x of [-0.5, 0.5]) this.lamp(g, x, 2.42, face + dir * 0.06, dir);
+    for (const x of [-1.22, 1.22]) {
+      this.B(g, 0.2, 0.2, 0.1, this.m.frame, x, 2.42, face + dir * 0.05);
+      this.C(g, 0.07, 0.07, 0.04, 10, this.m.redLt, x, 2.42, face + dir * 0.11, Math.PI / 2, 0);
+    }
+    this.endStripes(g, face + dir * 0.03, 1.7, 0.9);
+    // pilot (snow plough) under the end, with ditch lights on its corners
+    const pilot = this.B(g, 3.0, 0.5, 0.25, this.m.frame, 0, 0.62, face + dir * 0.35);
+    pilot.rotation.x = dir * 0.35;
+    for (const x of [-1.2, 1.2]) this.lamp(g, x, DECK_Y - 0.05, face + dir * 0.12, dir, 0.18, 0.14);
+    // roof: horns, beacon, antennas, a little air-con box
+    this.horns(g, 0.55, top + 0.1, dir * 6.6, dir);
+    this.beacon(g, -0.6, top + 0.2, dir * 6.3);
+    this.C(g, 0.012, 0.012, 0.9, 4, this.m.frame, 0.9, top + 0.5, dir * 5.0);
+    this.C(g, 0.012, 0.012, 0.6, 4, this.m.frame, -1.0, top + 0.35, dir * 5.2);
+    this.B(g, 0.9, 0.22, 0.9, this.m.roofGear, 0, top + 0.2, dir * 5.1);
+    this.B(g, 0.7, 0.04, 0.7, this.m.grille, 0, top + 0.32, dir * 5.1);
+    // seams around the cab sides
+    this.seams(g, 1.505, dir > 0 ? 4.4 : -7.6, dir > 0 ? 7.6 : -4.4, DECK_Y + 0.05, 2.7, 2);
   }
 
   /**
    * Register a finished car. Its hundreds of fixed parts are merged into a few
    * meshes — the drop-down grind modules stay separate because they move.
-   * Without this the consist alone was ~4,000 draw calls; now it is ~5 per car.
+   * Without this the consist alone was ~4,000 draw calls; now it is ~6 per car.
    */
   private reg(g: THREE.Group, off: number, hl: number) {
     bakeStatic(g, {
       keep: new Set<THREE.Object3D>([...this.grindModules, ...this.stoneSets.map((s) => s.group)]),
-      // ~15 plain paint/metal materials → one draw call per car
+      // ~20 plain paint/metal materials → one draw call per car
       vertexMaterial: this.vertexMat,
       // headlights and beacons change brightness every frame: keep their materials
       // (and the trim colour changes with the paint scheme)
@@ -331,525 +551,313 @@ export class RailGrinder {
     });
     this.cars.push({ group: g, offset: off, halfLength: hl });
     this.group.add(g);
-  }
-
-  // ---- EXHAUST ----
-  private exhaust(g: THREE.Group, x: number, y: number, z: number, h: number) {
-    const pts = [new THREE.Vector2(0.16, 0), new THREE.Vector2(0.12, h * 0.2), new THREE.Vector2(0.11, h * 0.6), new THREE.Vector2(0.13, h * 0.85), new THREE.Vector2(0.18, h)];
-    const geo = new THREE.LatheGeometry(pts, 14);
-    const m = new THREE.Mesh(geo, this.m.fmid); m.position.set(x, y, z); m.castShadow = true; g.add(m);
-    this.C(g, 0.22, 0.22, 0.03, 12, this.m.frame, x, y + h + 0.02, z);
-    this.B(g, 0.5, 0.01, 0.8, this.m.soot, x, y - 0.01, z);
+    this.carIndex++;
   }
 
   // ======== CAR BUILDERS ========
 
-  private buildCab(off: number) {
+  /** Rear cab (back of the consist): cab facing backward + a crew section with windows */
+  private buildRearCab(off: number) {
     const g = new THREE.Group(); const hl = 8; const len = 16;
-    // Frame + walkways
-    this.B(g, 3.1, 0.2, len, this.m.frame, 0, 0.55, 0);
-    for (const s of [-1, 1]) this.B(g, 0.35, 0.03, len, this.m.fmid, s * 1.55, 0.82, 0);
-    // Body
-    this.B(g, 3.0, 2.1, 10, this.m.body, 0, 1.85, -1);
-    // Cab raised
-    this.B(g, 3.1, 0.7, 4.3, this.m.body, 0, 3.25, -3.3);
-    // Nose
-    this.B(g, 2.6, 1.6, 2.4, this.m.bodyDk, 0, 1.6, 5.5);
-    // Panel lines + rivets on body
-    this.sidePanelLines(g, 10, 0.9, 2.8, 6);
-    // Windshields raked
-    for (const x of [-0.5, 0.5]) { const w = this.B(g, 0.9, 0.85, 0.05, this.m.win, x, 2.9, -5.48); w.rotation.x = -0.2; }
-    this.B(g, 0.05, 0.9, 0.06, this.m.frame, 0, 2.9, -5.5);
-    // Wipers
-    for (const x of [-0.5, 0.5]) this.B(g, 0.4, 0.015, 0.015, this.m.frame, x, 2.55, -5.45);
-    // Side windows (multiple)
+    this.deck(g, len);
+    this.cab(g, -1);
+    // crew / workshop section, a bit lower than the cab
+    const top = 3.7;
+    this.B(g, 3.0, top - DECK_Y, 11.6, this.m.body, 0, (top + DECK_Y) / 2, 1.4); // z -4.4 .. 7.2
+    this.B(g, 3.06, 0.08, 11.6, this.m.bodyDk, 0, top + 0.02, 1.4);
+    this.seams(g, 1.505, -4.4, 7.2, DECK_Y + 0.05, top - 0.1, 6);
     for (const s of [-1, 1]) {
-      this.B(g, 0.05, 0.65, 1.2, this.m.win, s * 1.65, 2.8, -4.5);
-      this.B(g, 0.05, 0.6, 0.8, this.m.win, s * 1.65, 2.8, -3);
-      // Engine compartment windows (small portholes)
-      for (const z of [0, 2, 4]) this.B(g, 0.04, 0.3, 0.3, this.m.win, s * 1.65, 2.2, z);
+      // a row of crew windows with dark frames
+      for (let z = -2.8; z <= 6.2; z += 1.5) {
+        this.B(g, 0.03, 0.62, 0.92, this.m.frame, s * 1.5, 2.75, z);
+        this.B(g, 0.04, 0.52, 0.8, this.m.win, s * 1.515, 2.75, z);
+      }
+      // trim stripe under the windows
+      this.B(g, 0.03, 0.12, 11.4, this.m.bodyDk, s * 1.51, 2.2, 1.4);
+      this.grabIrons(g, s * 1.53, [-4.1, 6.9]);
     }
-    // Headlights with housings
-    for (const x of [-0.65, 0.65]) { this.B(g, 0.35, 0.28, 0.12, this.m.frame, x, 2.4, 6.78); this.B(g, 0.28, 0.2, 0.04, this.m.hl, x, 2.4, 6.85); }
-    for (const x of [-1.05, 1.05]) { this.B(g, 0.25, 0.2, 0.08, this.m.frame, x, 1.2, 6.78); this.B(g, 0.18, 0.14, 0.04, this.m.hl, x, 1.2, 6.85); }
-    // Headlight glow (actual dynamic lights managed by Game.ts for performance)
-    // Horns (detailed)
-    for (const x of [-0.3, 0.3]) { this.C(g, 0.04, 0.06, 0.4, 14, this.m.pipe, x, 3.7, -4.5); this.C(g, 0.08, 0.08, 0.06, 12, this.m.pipe, x, 3.92, -4.5); }
-    // Bell
-    this.C(g, 0.06, 0.08, 0.1, 12, this.m.pipe, 0.4, 3.68, -3.5); this.C(g, 0.03, 0.03, 0.08, 6, this.m.frame, 0.4, 3.58, -3.5);
-    // Exhaust
-    this.exhaust(g, 0, 3.2, -0.5, 0.8);
-    // Roof equipment
-    this.B(g, 0.7, 0.2, 1.2, this.m.fmid, 0.8, 3.2, 1);
-    this.B(g, 0.5, 0.15, 0.8, this.m.fmid, -0.6, 3.2, 0.5);
-    this.C(g, 0.01, 0.01, 1.2, 4, this.m.frame, 0.6, 4.2, -2); // antenna
-    this.C(g, 0.01, 0.01, 0.8, 4, this.m.frame, -0.5, 4.0, -1); // antenna 2
-    this.beacon(g, 0, 3.85, -3);
-    // Number boards
-    for (const s of [-1, 1]) this.B(g, 0.04, 0.2, 0.5, this.m.nb, s * 1.65, 3.4, -4);
-    // Instrument panel
-    this.B(g, 1.6, 0.3, 0.3, this.m.inst, 0, 2.3, -5.0);
-    // Side text panel
-    for (const s of [-1, 1]) this.B(g, 0.03, 0.25, 1.5, this.m.blue, s * 1.65, 2.3, 1);
-    // Orange nose triangle
-    this.B(g, 0.5, 0.5, 0.04, this.m.orange, 0, 2.0, 6.76);
-    // Side vents
-    for (const s of [-1, 1]) for (const z of [1, 2.5, 4]) this.B(g, 0.03, 0.35, 0.5, this.m.fmid, s * 1.65, 1.5, z);
-    // Conduit
-    for (const s of [-1, 1]) this.C(g, 0.02, 0.02, 8, 6, this.m.pipe, s * 1.65, 2.5, -1, Math.PI / 2, 0);
-    // MU boxes
-    this.B(g, 0.15, 0.12, 0.08, this.m.frame, -0.5, 1.0, -8.02); this.B(g, 0.15, 0.12, 0.08, this.m.frame, 0.5, 1.0, -8.02);
-    // Sand fillers
-    this.C(g, 0.05, 0.05, 0.03, 8, this.m.pipe, 1.3, 0.87, 2); this.C(g, 0.05, 0.05, 0.03, 8, this.m.pipe, 1.3, 0.87, -2);
-    // Fuel cap
-    this.C(g, 0.06, 0.06, 0.03, 8, this.m.fmid, 1.65, 1.3, 1);
-    // Grab irons
-    for (const s of [-1, 1]) for (const z of [5, -7, 2, -4]) this.C(g, 0.012, 0.012, 0.25, 4, this.m.rail, s * 1.65, 1.8, z);
-    // Marker lights
-    for (const x of [-1.4, 1.4]) this.C(g, 0.04, 0.04, 0.03, 8, this.m.redLt, x, 2.8, 6.86);
-    this.handrails(g, len, 1.9); this.steps(g, len); this.warnStripes(g, len);
-    this.endStripes(g, 6.86);
-    for (const z of [hl, -hl]) { this.ladder(g, 1.55, z); this.ladder(g, -1.55, z); }
-    this.coupler(g, -8.2, -1); this.trucks(g, len);
-    this.addCarLighting(g, len);
+    this.sidePlates(g, 1.5, 1.75, 1.4);
+    // roof: two air-con units, a vent, antenna
+    for (const z of [0.5, 4.5]) { this.B(g, 1.0, 0.3, 1.3, this.m.roofGear, 0, top + 0.17, z); this.fan(g, 0, top + 0.34, z, 0.3); }
+    this.B(g, 0.5, 0.15, 0.5, this.m.frame, 0.8, top + 0.1, -2.5);
+    this.C(g, 0.012, 0.012, 0.8, 4, this.m.frame, -0.9, top + 0.4, 2.5);
+    // back door + platform railing at the +z end (coupled to the water car)
+    this.B(g, 0.8, 1.9, 0.04, this.m.bodyDk, 0, DECK_Y + 0.95, 7.22);
+    for (const x of [-1.4, 1.4]) this.B(g, 0.03, 1.0, 0.03, this.m.rail, x, DECK_Y + 0.5, 7.85);
+    this.B(g, 2.8, 0.03, 0.03, this.m.rail, 0, DECK_Y + 1.0, 7.85);
+    // under the deck: fuel tank and air reservoirs between the trucks
+    this.B(g, 2.3, 0.6, 5.0, this.m.frame, 0, 0.72, 0.5);
+    for (const z of [-1.2, 0.5, 2.2]) this.B(g, 2.36, 0.62, 0.08, this.m.fmid, 0, 0.72, z);
+    this.CZ(g, 0.14, 2.4, 10, this.m.fmid, 1.3, 0.75, -3.2);
+    this.CZ(g, 0.14, 2.4, 10, this.m.fmid, -1.3, 0.75, 4.2);
+    this.truck(g, -5.6); this.truck(g, 5.6);
+    this.coupler(g, -hl - 0.2, -1); this.coupler(g, hl + 0.2, 1);
     this.reg(g, off, hl);
   }
 
-  private buildGrind(off: number) {
-    const g = new THREE.Group(); const hl = 6; const len = 12;
-
-    // Underframe + walkways
-    this.B(g, 3.1, 0.2, len, this.m.frame, 0, 0.55, 0);
-    for (const s of [-1, 1]) this.B(g, 0.35, 0.03, len, this.m.fmid, s * 1.55, 0.82, 0);
-
-    // BODY: single ExtrudeGeometry with sloped/tapered roof
-    // Cross-section: vertical sides up to 75%, then taper inward to narrower flat roof
-    // Total height = 2.0, bottom width = 3.0 (x=±1.5), top width = 2.2 (x=±1.1)
-    const bodyH = 2.0, botHW = 1.5, topHW = 1.1, taperStart = 0.75;
-    const bodyShape = new THREE.Shape();
-    bodyShape.moveTo(-botHW, 0);
-    bodyShape.lineTo(-botHW, bodyH * taperStart);
-    bodyShape.lineTo(-topHW, bodyH);
-    bodyShape.lineTo(topHW, bodyH);
-    bodyShape.lineTo(botHW, bodyH * taperStart);
-    bodyShape.lineTo(botHW, 0);
-    bodyShape.lineTo(-botHW, 0);
-    const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, { depth: len - 0.5, bevelEnabled: false });
-    const bodyMesh = new THREE.Mesh(bodyGeo, this.m.body);
-    bodyMesh.position.set(0, 0.8, -(len - 0.5) / 2);
-    bodyMesh.castShadow = true;
-    g.add(bodyMesh);
-
-    // Body surface reference: vertical wall at x=±1.5 below y=2.3, tapering to x=±1.1 at y=2.8
-    // wallX(y) = y < 2.3 ? 1.5 : 1.5 - (1.5-1.1)*((y-2.3)/0.5)
-    const wallX = (y: number) => y < 2.3 ? 1.5 : 1.5 - 0.4 * ((y - 2.3) / 0.5);
-
-    // Panel lines on the vertical portion (below taper)
-    this.sidePanelLines(g, len, 0.9, 2.2, 7);
-
-    // Red stripe at mid-height of vertical section (well within flat wall)
-    for (const s of [-1, 1]) this.B(g, 0.03, 0.1, len - 1, this.m.red, s * 1.55, 2.0, 0);
-
-    // Grinding modules hidden inside the body. All 8 drop together, so they
-    // live in one group that is merged into a single mesh and moved as one.
-    const modules = new THREE.Group();
-    g.add(modules);
-    for (let i = 0; i < 8; i++) {
-      const z = -4.5 + i * 1.3;
-      const mod = this.B(modules, 2.0, 0.3, 0.9, this.m.fmid, 0, 1.2, z);
-      mod.castShadow = false; // inside the body: its shadow could never be seen
-      // (the stones and motor shafts over each rail are in stoneSets, below)
-      this.C(g, 0.12, 0.12, 0.7, 12, this.m.pipe, 0, 0.95, z, 0, Math.PI / 2);
-    }
-    bakeStatic(modules, { vertexMaterial: this.vertexMat });
-    this.grindModules.push(modules); this.grindModuleRestY.push(0);
-    // Up close (camera 5): a stone and its motor shaft over each rail, all 8
-    // of a side in one group that pivots on the rail head
-    for (const s of [-1, 1] as const) {
-      const set = new THREE.Group();
-      set.position.set(s * 0.74, 1.0, 0);
-      g.add(set);
-      for (let i = 0; i < 8; i++) {
-        const z = -4.5 + i * 1.3;
-        this.C(set, 0.2, 0.2, 0.09, 12, this.m.fmid, 0, 0, z);
-        this.C(set, 0.05, 0.05, 0.25, 6, this.m.pipe, 0, 0.15, z);
-        // a bright grinding face on the stone's underside
-        this.C(set, 0.17, 0.17, 0.01, 12, this.m.pipe, 0, -0.05, z);
-      }
-      bakeStatic(set, { vertexMaterial: this.vertexMat });
-      this.stoneSets.push({ group: set, side: s, restY: 1.0 });
-    }
-
-    // === SPARK CONTAINMENT SYSTEM ===
-    // Steel curtain frames (L-shaped brackets holding the tarpaulins)
-    for (const s of [-1, 1]) {
-      // Vertical frame posts every 2m
-      for (let z = -4.5; z <= 4.5; z += 2) {
-        this.B(g, 0.04, 1.2, 0.04, this.m.frame, s * 1.58, 1.1, z);
-        // Horizontal cross-bar at the top of the curtain frame
-        this.B(g, 0.12, 0.03, 0.04, this.m.frame, s * 1.58, 1.7, z);
-      }
-      // Continuous top rail for curtain frames
-      this.C(g, 0.02, 0.02, len - 1.5, 4, this.m.frame, s * 1.58, 1.72, 0, Math.PI / 2, 0);
-      // Tarpaulin/curtain panels (overlapping dark rubber sheets)
-      for (let z = -5; z <= 5; z += 0.6) this.B(g, 0.04, 1.3, 0.5, this.m.skirt, s * 1.62, 0.9, z);
-    }
-
-    // === STONE ACCESS DOORS (hinged panels on sides) ===
-    for (const s of [-1, 1]) {
-      for (let z = -4; z <= 4; z += 2.6) {
-        // Door outline (recessed panel)
-        this.B(g, 0.025, 0.9, 1.8, this.m.bodyDk, s * 1.55, 1.5, z);
-        // Door hinges (two per door)
-        this.C(g, 0.015, 0.015, 0.06, 6, this.m.fmid, s * 1.56, 2.0, z - 0.7);
-        this.C(g, 0.015, 0.015, 0.06, 6, this.m.fmid, s * 1.56, 1.2, z - 0.7);
-        // Door handle/latch
-        this.B(g, 0.02, 0.1, 0.02, this.m.pipe, s * 1.56, 1.5, z + 0.6);
-      }
-    }
-
-    // === OBSERVATION WINDOWS (viewing ports to watch grinding) ===
-    for (const s of [-1, 1]) {
-      for (const z of [-2.5, 0, 2.5]) {
-        this.B(g, 0.04, 0.2, 0.3, this.m.win, s * 1.55, 2.1, z);
-      }
-    }
-
-    // === WATER SPRAY BARS (fire suppression manifold) ===
-    // Main supply pipe running the length
-    for (const s of [-1, 1]) this.C(g, 0.03, 0.03, len * 0.8, 8, this.m.pipe, s * 1.0, 0.7, 0, Math.PI / 2, 0);
-    // Individual spray nozzles (more prominent than before)
-    for (let z = -4.5; z <= 4.5; z += 1.0) {
-      for (const s of [-1, 1]) {
-        this.C(g, 0.02, 0.03, 0.15, 6, this.m.pipe, s * 1.0, 0.55, z); // nozzle body
-        this.C(g, 0.035, 0.035, 0.02, 6, this.m.fmid, s * 1.0, 0.47, z); // spray head
-      }
-    }
-    // Cross-feed pipes connecting the two spray bars
-    for (const z of [-3, 0, 3]) this.C(g, 0.02, 0.02, 2.0, 6, this.m.pipe, 0, 0.7, z, 0, Math.PI / 2);
-
-    // === DUST COLLECTION HOPPERS (on sides near bottom) ===
-    for (const s of [-1, 1]) {
-      this.B(g, 0.2, 0.3, 2.5, this.m.fmid, s * 1.55, 0.95, -2);
-      this.B(g, 0.2, 0.3, 2.5, this.m.fmid, s * 1.55, 0.95, 2);
-      // Collection chute (angled down)
-      this.C(g, 0.06, 0.04, 0.3, 6, this.m.pipe, s * 1.55, 0.75, -2);
-      this.C(g, 0.06, 0.04, 0.3, 6, this.m.pipe, s * 1.55, 0.75, 2);
-    }
-
-    // === HYDRAULIC HOSE BUNDLES (thick cable runs along sides) ===
-    for (const s of [-1, 1]) {
-      // Main hydraulic bundle (thicker than single pipes)
-      this.C(g, 0.04, 0.04, len * 0.75, 8, this.m.frame, s * 1.55, 1.3, 0, Math.PI / 2, 0);
-      // Secondary electrical conduit
-      this.C(g, 0.025, 0.025, len * 0.7, 6, this.m.fmid, s * 1.55, 1.15, 0, Math.PI / 2, 0);
-      // Cable clips holding bundles to body (every 2m)
-      for (let z = -4; z <= 4; z += 2) this.B(g, 0.06, 0.06, 0.03, this.m.frame, s * 1.56, 1.22, z);
-    }
-
-    // === STONE ANGLE ACTUATOR ARMS (hydraulic cylinders on modules) ===
-    for (let i = 0; i < 8; i++) {
-      const z = -4.5 + i * 1.3;
-      // Small hydraulic ram per module (visible from outside through gaps in skirts)
-      for (const s of [-1, 1]) {
-        this.C(g, 0.02, 0.015, 0.35, 6, this.m.pipe, s * 0.85, 0.9, z, 0.3, 0);
-        // Ram mounting bracket
-        this.B(g, 0.04, 0.04, 0.03, this.m.fmid, s * 0.85, 1.1, z);
-      }
-    }
-
-    // === WARNING PLACARDS ===
-    // "DANGER" (orange panels)
-    for (const s of [-1, 1]) {
-      this.B(g, 0.03, 0.12, 0.25, this.m.orange, s * 1.55, 2.15, -4.5);
-      this.B(g, 0.03, 0.12, 0.25, this.m.orange, s * 1.55, 2.15, 4.5);
-    }
-    // "NO STEP" (yellow panels near roof)
-    for (const s of [-1, 1]) {
-      this.B(g, 0.03, 0.08, 0.2, this.m.rail, s * 1.55, 2.25, -1);
-      this.B(g, 0.03, 0.08, 0.2, this.m.rail, s * 1.55, 2.25, 1);
-    }
-
-    // === AIR FILTRATION UNIT (on roof) ===
-    this.B(g, 0.6, 0.15, 1.2, this.m.fmid, 0, 2.88, -3);
-    // Filter intake grille
-    this.B(g, 0.4, 0.1, 0.8, this.m.frame, 0, 2.88, -3);
-
-    // === INTERCOM / RADIO BOXES (at car ends) ===
-    for (const z of [-hl + 0.5, hl - 0.5]) {
-      this.B(g, 0.12, 0.15, 0.08, this.m.fmid, 1.55, 1.7, z);
-      // Small antenna
-      this.C(g, 0.008, 0.008, 0.15, 4, this.m.frame, 1.55, 1.85, z);
-    }
-
-    // LED indicators
-    for (let i = 0; i < 8; i++) this.C(g, 0.02, 0.02, 0.02, 6, this.m.led, 1.55, 1.6, -4.5 + i * 1.3);
-
-    // Side work lights on vertical wall
-    for (const s of [-1, 1]) {
-      for (const z of [-4, -1, 2, 5]) {
-        this.B(g, 0.06, 0.05, 0.05, this.m.frame, s * 1.55, 1.9, z);
-        this.B(g, 0.04, 0.03, 0.02, this.m.hl, s * 1.55, 1.9, z + 0.035);
-      }
-    }
-
-    // === FIRE EXTINGUISHER STATIONS (red, visible color pop) ===
-    for (const s of [-1, 1]) {
-      // Two per side — near each end
-      for (const z of [-4, 3.5]) {
-        this.C(g, 0.035, 0.035, 0.28, 8, this.m.red, s * 1.55, 1.4, z);
-        // Mounting bracket
-        this.B(g, 0.06, 0.04, 0.04, this.m.fmid, s * 1.55, 1.58, z);
-      }
-    }
-
-    // === EMERGENCY STOP BUTTONS (red button on yellow plate) ===
-    for (const z of [-hl + 0.8, hl - 0.8]) {
-      // Yellow backing plate
-      this.B(g, 0.04, 0.1, 0.1, this.m.rail, 1.55, 1.7, z);
-      // Red button
-      this.C(g, 0.025, 0.025, 0.02, 8, this.m.red, 1.56, 1.7, z);
-    }
-
-    // === HAND BRAKE WHEELS (at each end) ===
-    for (const z of [-hl + 0.3, hl - 0.3]) {
-      // Wheel (ring shape — cylinder on its side)
-      this.C(g, 0.15, 0.15, 0.03, 14, this.m.fmid, 0, 1.6, z, 0, Math.PI / 2);
-      // Hub
-      this.C(g, 0.04, 0.04, 0.04, 8, this.m.pipe, 0, 1.6, z, 0, Math.PI / 2);
-      // Shaft going into the body
-      this.C(g, 0.02, 0.02, 0.2, 6, this.m.pipe, 0, 1.6, z, 0, 0);
-      // Brake chain
-      this.C(g, 0.01, 0.01, 0.5, 4, this.m.frame, 0.08, 1.35, z);
-    }
-
-    // === VISTA LASER PROFILING SYSTEM (underneath, scans the rail) ===
-    // Laser housing boxes (one per rail, mounted under the car near the front)
-    for (const s of [-1, 1]) {
-      // Main housing (tech-looking dark box with lens)
-      this.B(g, 0.2, 0.12, 0.3, this.m.frame, s * 0.5, 0.65, -hl + 1.5);
-      // Lens/emitter window (green tint)
-      this.B(g, 0.08, 0.04, 0.02, this.m.lens, s * 0.5, 0.59, -hl + 1.35);
-      // Camera housing next to laser
-      this.B(g, 0.1, 0.08, 0.12, this.m.fmid, s * 0.5, 0.65, -hl + 2.0);
-    }
-    // VISTA mounting rail
-    this.C(g, 0.015, 0.015, 1.5, 4, this.m.pipe, 0, 0.65, -hl + 1.7, Math.PI / 2, 0);
-
-    // === SPEED MEASUREMENT WHEEL ===
-    // Small contact wheel that rides on the rail
-    this.C(g, 0.06, 0.06, 0.02, 12, this.m.fmid, 0.4, 0.58, hl - 1);
-    // Encoder housing
-    this.B(g, 0.06, 0.06, 0.06, this.m.frame, 0.4, 0.64, hl - 1);
-    // Arm connecting to body
-    this.C(g, 0.015, 0.015, 0.25, 4, this.m.pipe, 0.4, 0.72, hl - 1);
-
-    // === SPARE STONE STORAGE RACK (one side only, asymmetric) ===
-    // Rack frame
-    this.B(g, 0.04, 0.5, 1.5, this.m.frame, -1.55, 1.7, 0);
-    this.B(g, 0.04, 0.04, 1.5, this.m.frame, -1.55, 1.95, 0);
-    this.B(g, 0.04, 0.04, 1.5, this.m.frame, -1.55, 1.45, 0);
-    // Spare stones (cylindrical)
-    for (let z = -0.5; z <= 0.5; z += 0.35) {
-      this.C(g, 0.08, 0.08, 0.12, 10, this.m.pipe, -1.56, 1.7, z, 0, Math.PI / 2);
-    }
-
-    // === TOOLBOX / EQUIPMENT LOCKER ===
-    this.B(g, 0.15, 0.25, 0.5, this.m.fmid, 1.55, 1.0, hl - 1.5);
-    // Latch
-    this.B(g, 0.02, 0.06, 0.02, this.m.pipe, 1.56, 1.0, hl - 1.3);
-
-    // === DRIP PANS (under hydraulic systems) ===
-    this.B(g, 1.0, 0.02, 2.0, this.m.frame, 0, 0.66, -2);
-    this.B(g, 1.0, 0.02, 2.0, this.m.frame, 0, 0.66, 2);
-
-    // === COOLING WATER HOSES (flexible lines to grinding stones) ===
-    for (let i = 0; i < 4; i++) {
-      const z = -3.5 + i * 2.5;
-      this.C(g, 0.015, 0.015, 0.4, 4, this.m.blue, 0.6, 0.75, z, 0.4, 0);
-      this.C(g, 0.015, 0.015, 0.4, 4, this.m.blue, -0.6, 0.75, z, 0.4, 0);
-    }
-
-    // === COUPLER WALKWAY PLATES (steel bridges between cars) ===
-    for (const z of [-hl - 0.15, hl + 0.15]) {
-      this.B(g, 1.8, 0.04, 0.6, this.m.fmid, 0, 0.84, z);
-      // Safety chains at edges
-      for (const s of [-1, 1]) {
-        this.C(g, 0.008, 0.008, 0.6, 4, this.m.frame, s * 0.85, 1.1, z);
-        // Chain stanchion
-        this.C(g, 0.015, 0.015, 0.3, 4, this.m.frame, s * 0.85, 1.0, z - 0.25 * (z > 0 ? 1 : -1));
-        this.C(g, 0.015, 0.015, 0.3, 4, this.m.frame, s * 0.85, 1.0, z + 0.25 * (z > 0 ? 1 : -1));
-      }
-    }
-
-    // === ANTI-SLIP TREAD PLATES on walkways ===
-    for (let z = -hl + 1; z < hl; z += 2) {
-      for (const s of [-1, 1]) {
-        this.B(g, 0.32, 0.015, 0.8, this.m.fmid, s * 1.55, 0.84, z);
-      }
-    }
-
-    // === POWER CABLE CONNECTIONS (at car ends, to generator car) ===
-    for (const z of [-hl + 0.2, hl - 0.2]) {
-      // Cable junction box
-      this.B(g, 0.15, 0.12, 0.12, this.m.orange, -0.6, 0.85, z);
-      // Heavy cable stub
-      this.C(g, 0.03, 0.03, 0.15, 6, this.m.frame, -0.6, 0.85, z + (z > 0 ? 0.12 : -0.12), 0.5, 0);
-    }
-
-    this.beacon(g, 0, 2.95, 0);
-    this.handrails(g, len, 1.9); this.steps(g, len); this.warnStripes(g, len);
-    for (const z of [hl, -hl]) { this.ladder(g, 1.55, z); this.ladder(g, -1.55, z); }
-    this.coupler(g, -hl - 0.3, -1); this.coupler(g, hl + 0.3, 1); this.trucks(g, len);
-    this.reg(g, off, hl);
-  }
-
+  /** Water car: a round tank lying on a flat deck */
   private buildWater(off: number) {
     const g = new THREE.Group(); const hl = 7; const len = 14;
-    this.B(g, 3.1, 0.2, len, this.m.frame, 0, 0.55, 0);
-    this.B(g, 2.8, 2.3, len - 2, this.m.body, 0, 1.95, 0);
-    this.sidePanelLines(g, len - 2, 0.9, 3.0, 7);
-    // Fill hatches
-    for (const z of [-4, 0, 4]) { this.C(g, 0.18, 0.18, 0.06, 14, this.m.fmid, 0, 3.15, z); this.C(g, 0.1, 0.1, 0.03, 10, this.m.pipe, 0, 3.2, z); }
-    // Saddle tanks
-    this.B(g, 0.6, 0.3, 2, this.m.pipe, -0.8, 3.3, -3); this.B(g, 0.6, 0.3, 2, this.m.pipe, 0.7, 3.3, 3.5);
-    // Catwalks
-    for (const s of [-1, 1]) this.B(g, 0.4, 0.03, len, this.m.fmid, s * 1.6, 0.82, 0);
-    // Hose reels (detailed with hub)
-    for (const s of [-1, 1]) for (const z of [3, -3]) {
-      this.C(g, 0.2, 0.2, 0.1, 16, this.m.red, s * 1.65, 1.5, z, 0, Math.PI / 2);
-      this.C(g, 0.06, 0.06, 0.12, 8, this.m.fmid, s * 1.65, 1.5, z, 0, Math.PI / 2);
+    this.deck(g, len);
+    const r = 1.3, cy = 2.6, tankLen = 11.6;
+    // tank: a cylinder along the car with shallow domed ends
+    this.CZ(g, r, tankLen, 28, this.m.body, 0, cy, 0);
+    for (const e of [-1, 1]) {
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), this.m.body);
+      dome.rotation.x = e * Math.PI / 2; dome.scale.set(1, 0.28, 1);
+      dome.position.set(0, cy, e * tankLen / 2); dome.castShadow = true; g.add(dome);
     }
-    // Valve wheels
-    for (const z of [-1, 0, 2]) this.C(g, 0.08, 0.08, 0.02, 10, this.m.pipe, -1.65, 1.8, z, 0, Math.PI / 2);
-    // Pipe manifold
-    this.C(g, 0.04, 0.04, 4, 10, this.m.pipe, 1.65, 1.2, 0, Math.PI / 2, 0);
-    for (let z = -1.5; z <= 1.5; z += 1) { this.C(g, 0.025, 0.025, 0.3, 6, this.m.pipe, 1.65, 1.05, z); this.C(g, 0.04, 0.04, 0.02, 6, this.m.redPipe, 1.65, 0.88, z); }
-    // Drains
-    for (const z of [-3, 0, 3]) { this.C(g, 0.03, 0.03, 0.15, 8, this.m.pipe, 0, 0.7, z); this.C(g, 0.05, 0.05, 0.02, 8, this.m.fmid, 0, 0.62, z); }
-    // Inspection panels
-    for (const s of [-1, 1]) this.B(g, 0.03, 0.8, 1.2, this.m.bodyDk, s * 1.65, 2.2, 0);
-    // Level gauge
-    this.B(g, 0.08, 1.5, 0.04, this.m.frame, -1.65, 2.0, 2);
-    this.C(g, 0.015, 0.015, 1.3, 6, this.m.win, -1.63, 2.0, 2.04);
-    // Level indicator marks
-    for (let y = 1.4; y <= 2.6; y += 0.3) for (const s of [-1, 1]) this.B(g, 0.02, 0.008, 0.3, this.m.pipe, s * 1.65, y, -5);
-    // Roof walkway
-    this.B(g, 0.5, 0.03, len - 3, this.m.fmid, 0, 3.12, 0);
-    // "WATER" text + "25000 GAL"
-    this.B(g, 0.03, 0.2, 1.2, this.m.blue, 1.65, 2.5, 0);
-    this.B(g, 0.03, 0.12, 0.8, this.m.blue, 1.65, 2.2, -4);
-    // Fire extinguisher
-    this.C(g, 0.04, 0.04, 0.3, 10, this.m.red, 1.65, 1.2, 5);
-    // Rust streaks
-    for (const z of [-4, 4]) this.B(g, 0.03, 0.4, 0.03, this.m.rust, 0.3, 2.7, z);
-    this.handrails(g, len, 2.0); this.steps(g, len); this.warnStripes(g, len);
-    for (const z of [6.8, -6.8]) { this.ladder(g, 1.55, z); this.ladder(g, -1.55, z); }
-    this.coupler(g, -hl - 0.3, -1); this.coupler(g, hl + 0.3, 1); this.trucks(g, len);
-    this.addCarLighting(g, len);
+    // bands round the tank (trim colour) and saddles holding it on the deck
+    for (const z of [-4.2, -1.4, 1.4, 4.2]) this.CZ(g, r + 0.025, 0.14, 28, this.m.bodyDk, 0, cy, z);
+    for (const z of [-3.6, 3.6]) this.B(g, 2.5, 0.35, 0.5, this.m.frame, 0, DECK_Y + 0.15, z);
+    // catwalk along the top, with low railings, and two fill hatches
+    this.B(g, 0.7, 0.04, 10, this.m.fmid, 0, cy + r + 0.03, 0);
+    for (const x of [-0.42, 0.42]) this.handrail(g, x, -4.8, 4.8, cy + r + 0.35, cy + r - 0.05);
+    for (const z of [-4.6, 4.6]) {
+      this.C(g, 0.32, 0.32, 0.12, 14, this.m.fmid, 0, cy + r + 0.08, z);
+      this.C(g, 0.12, 0.12, 0.06, 8, this.m.pipe, 0, cy + r + 0.16, z);
+    }
+    // ladder up the side to the catwalk
+    for (const s of [-1, 1]) this.ladder(g, s * 1.4, 5.7 * s, cy + r);
+    // side gear: valve manifold, level gauge, drains, number plate
+    for (const s of [-1, 1]) {
+      this.CZ(g, 0.05, 8, 8, this.m.pipe, s * 1.36, DECK_Y + 0.22, 0);
+      for (const z of [-3, -1, 1, 3]) this.C(g, 0.08, 0.08, 0.03, 10, this.m.redPipe, s * 1.4, DECK_Y + 0.3, z, 0, Math.PI / 2);
+    }
+    this.B(g, 0.06, 1.6, 0.06, this.m.frame, -1.31, cy, 2.6);
+    this.C(g, 0.02, 0.02, 1.4, 6, this.m.win, -1.33, cy, 2.6);
+    this.sidePlates(g, 1.31, cy - 0.3, -2.7, 1.3);
+    // end platforms: hose reels and a fire extinguisher
+    for (const e of [-1, 1]) {
+      for (const s of [-1, 1]) {
+        this.C(g, 0.25, 0.25, 0.14, 16, this.m.red, s * 0.9, DECK_Y + 0.4, e * 6.35, 0, Math.PI / 2);
+        this.C(g, 0.07, 0.07, 0.16, 8, this.m.fmid, s * 0.9, DECK_Y + 0.4, e * 6.35, 0, Math.PI / 2);
+      }
+      this.B(g, 2.9, 0.03, 0.03, this.m.rail, 0, DECK_Y + 0.95, e * 6.9);
+      for (const x of [-1.4, 1.4]) this.B(g, 0.03, 0.95, 0.03, this.m.rail, x, DECK_Y + 0.48, e * 6.9);
+    }
+    this.C(g, 0.05, 0.05, 0.35, 10, this.m.red, 1.3, DECK_Y + 0.2, 6.0);
+    // air reservoir under the deck
+    this.CZ(g, 0.15, 3, 10, this.m.fmid, 0.6, 0.8, 0);
+    this.CZ(g, 0.12, 2, 10, this.m.fmid, -0.6, 0.8, 0.5);
+    this.truck(g, -4.9); this.truck(g, 4.9);
+    this.coupler(g, -hl - 0.2, -1); this.coupler(g, hl + 0.2, 1);
     this.reg(g, off, hl);
   }
 
+  /**
+   * Grinding car: tapered body on a raised deck. Under it, between the trucks,
+   * hang two OPEN stone carriages (4 stones a rail each) — the whole point of
+   * the train, so they're painted bright and nothing hides them.
+   */
+  private buildGrind(off: number) {
+    const g = new THREE.Group(); const hl = 6; const len = 12;
+    this.deck(g, len);
+
+    // BODY: one extruded cross-section with a tapered roof.
+    // Vertical sides up to 75% of the height, then sloping in to a narrower roof.
+    const bodyH = 2.15, botHW = 1.5, topHW = 1.1, taperStart = 0.75, bodyLen = 11.4;
+    const shape = new THREE.Shape();
+    shape.moveTo(-botHW, 0);
+    shape.lineTo(-botHW, bodyH * taperStart);
+    shape.lineTo(-topHW, bodyH);
+    shape.lineTo(topHW, bodyH);
+    shape.lineTo(botHW, bodyH * taperStart);
+    shape.lineTo(botHW, 0);
+    shape.lineTo(-botHW, 0);
+    const body = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: bodyLen, bevelEnabled: false }), this.m.body);
+    body.position.set(0, DECK_Y, -bodyLen / 2);
+    body.castShadow = true;
+    g.add(body);
+    const roofY = DECK_Y + bodyH;
+    const wallTop = DECK_Y + bodyH * taperStart;
+
+    // Side walls: seams, red stripe, stone-access doors, observation ports
+    this.seams(g, 1.505, -bodyLen / 2, bodyLen / 2, DECK_Y + 0.05, wallTop - 0.05, 6);
+    for (const s of [-1, 1]) {
+      this.B(g, 0.03, 0.1, bodyLen - 0.6, this.m.red, s * 1.515, DECK_Y + 1.42, 0);
+      for (const z of CARRIAGE_Z) {
+        // big hinged door over each carriage (for changing stones)
+        this.B(g, 0.025, 1.05, 2.4, this.m.bodyDk, s * 1.51, DECK_Y + 0.68, z);
+        for (const dz of [-1.0, 1.0]) this.C(g, 0.02, 0.02, 0.1, 6, this.m.fmid, s * 1.53, DECK_Y + 0.68, z + dz);
+        this.B(g, 0.03, 0.14, 0.04, this.m.pipe, s * 1.53, DECK_Y + 0.68, z + 0.95);
+      }
+      for (const z of [-4.6, 0, 4.6]) this.B(g, 0.04, 0.22, 0.34, this.m.win, s * 1.51, DECK_Y + 1.25, z);
+      // orange "DANGER" placards near the ends
+      for (const z of [-5.1, 5.1]) this.B(g, 0.03, 0.16, 0.3, this.m.orange, s * 1.515, DECK_Y + 1.0, z);
+      this.grabIrons(g, s * 1.53, [-5.5, 5.5]);
+      // work lamps under the deck edge, shining down on the stones
+      for (const z of CARRIAGE_Z) {
+        this.B(g, 0.14, 0.1, 0.22, this.m.frame, s * 1.42, DECK_Y - 0.28, z);
+        this.B(g, 0.1, 0.02, 0.16, this.m.hl, s * 1.42, DECK_Y - 0.34, z);
+      }
+    }
+    this.sidePlates(g, 1.5, DECK_Y + 1.15, -2.3, 1.0);
+
+    // Roof: dust collector with a grille, a small exhaust, a vent and a beacon
+    // (kept low and toward the front half: the cab view looks over this roof)
+    this.B(g, 1.7, 0.38, 2.8, this.m.roofGear, 0, roofY + 0.19, 2.6);
+    this.B(g, 1.4, 0.04, 2.4, this.m.grille, 0, roofY + 0.39, 2.6);
+    for (const s of [-1, 1]) this.B(g, 0.04, 0.26, 2.6, this.m.grille, s * 0.86, roofY + 0.17, 2.6);
+    this.C(g, 0.22, 0.28, 0.4, 10, this.m.fmid, 0.5, roofY + 0.2, -1.2); // dust outlet
+    this.exhaust(g, -0.45, roofY, 4.6, 0.45);
+    this.B(g, 0.6, 0.12, 0.9, this.m.roofGear, 0, roofY + 0.06, -4.4);
+    this.beacon(g, 0, roofY + 0.1, 0.4);
+
+    // Under the deck, fixed to the car: lift cylinders and dust-extraction
+    // ducts for each carriage, a speed-sensor wheel, the laser profile box
+    for (const zc of CARRIAGE_Z) {
+      for (const s of [-1, 1]) for (const dz of [-1.25, 1.25]) this.C(g, 0.07, 0.07, 0.3, 8, this.m.fmid, s * 1.05, DECK_Y - 0.36, zc + dz);
+      this.C(g, 0.16, 0.16, 0.35, 10, this.m.frame, 0, DECK_Y - 0.36, zc);
+    }
+    for (const s of [-1, 1]) {
+      this.B(g, 0.22, 0.14, 0.32, this.m.frame, s * 0.5, DECK_Y - 0.4, -hl + 1.0);
+      this.B(g, 0.1, 0.04, 0.02, this.m.lens, s * 0.5, DECK_Y - 0.48, -hl + 0.83);
+    }
+    this.C(g, 0.07, 0.07, 0.03, 12, this.m.fmid, 0.4, 0.2, hl - 0.7, 0, Math.PI / 2);
+    this.C(g, 0.015, 0.015, 0.8, 4, this.m.pipe, 0.4, 0.6, hl - 0.7);
+
+    // The two stone carriages. All of them drop together when grinding, so
+    // they are one group merged into a single mesh and moved as one.
+    const modules = new THREE.Group();
+    g.add(modules);
+    for (const zc of CARRIAGE_Z) {
+      for (const s of [-1, 1]) {
+        this.B(modules, 0.12, 0.16, 3.0, this.m.frame, s * 1.15, 0.88, zc);        // side beam
+        this.C(modules, 0.035, 0.035, 0.4, 6, this.m.pipe, s * 1.05, 1.0, zc - 1.25); // lift rods
+        this.C(modules, 0.035, 0.035, 0.4, 6, this.m.pipe, s * 1.05, 1.0, zc + 1.25);
+        // water spray bar along each rail, with nozzles
+        this.CZ(modules, 0.025, 2.9, 6, this.m.pipe, s * 0.42, 0.62, zc);
+        for (let k = -1; k <= 1; k++) this.C(modules, 0.03, 0.02, 0.08, 6, this.m.fmid, s * 0.42, 0.56, zc + k * 1.0);
+        // hydraulic tilt rams between the beam and each stone
+        for (const z of STONE_Z) if (Math.sign(z) === Math.sign(zc)) {
+          const ram = this.C(modules, 0.03, 0.03, 0.45, 6, this.m.pipe, s * 1.0, 0.72, z, 0, s * 1.1);
+          ram.castShadow = false;
+        }
+      }
+      for (const e of [-1, 1]) {
+        this.B(modules, 2.42, 0.14, 0.14, this.m.frame, 0, 0.88, zc + e * 1.45); // cross beams
+        // short rubber spark curtain across each end of the carriage
+        this.B(modules, 2.2, 0.32, 0.03, this.m.skirt, 0, 0.66, zc + e * 1.56);
+      }
+    }
+    modules.traverse((o) => { o.castShadow = false; }); // under the car: shadow never visible
+    bakeStatic(modules, { vertexMaterial: this.vertexMat });
+    this.grindModules.push(modules); this.grindModuleRestY.push(0);
+
+    // The stones over each rail: an orange motor on top of a grey abrasive
+    // wheel. All 8 of a side are one group pivoting on the rail head, so they
+    // can tilt to the angle you set (camera 5 shows it close up).
+    for (const s of [-1, 1] as const) {
+      const set = new THREE.Group();
+      set.position.set(s * STONE_X, STONE_REST_Y, 0);
+      g.add(set);
+      for (const z of STONE_Z) {
+        this.C(set, 0.21, 0.21, 0.08, 14, this.m.stone, 0, 0.05, z);   // abrasive wheel
+        this.C(set, 0.17, 0.17, 0.012, 14, this.m.pipe, 0, 0.006, z);  // worn steel-bright face
+        this.C(set, 0.15, 0.15, 0.4, 12, this.m.motor, 0, 0.3, z);     // motor
+        this.C(set, 0.165, 0.165, 0.03, 12, this.m.frame, 0, 0.2, z);   // cooling ribs
+        this.C(set, 0.165, 0.165, 0.03, 12, this.m.frame, 0, 0.36, z);
+        this.C(set, 0.17, 0.17, 0.05, 12, this.m.frame, 0, 0.52, z);    // motor cap
+        this.B(set, 0.08, 0.12, 0.08, this.m.fmid, s * 0.15, 0.45, z);  // cable box
+      }
+      set.traverse((o) => { o.castShadow = false; });
+      // own material copy without grime: the set's heights start at the rail
+      bakeStatic(set, { vertexMaterial: this.stoneMat });
+      this.stoneSets.push({ group: set, side: s, restY: STONE_REST_Y });
+    }
+
+    // End platforms: hand brake wheel, walkway plates, safety chains
+    for (const e of [-1, 1]) {
+      this.C(g, 0.17, 0.17, 0.03, 14, this.m.fmid, 0.6, DECK_Y + 0.9, e * (bodyLen / 2 + 0.02), Math.PI / 2, 0);
+      this.B(g, 1.8, 0.04, 0.5, this.m.fmid, 0, DECK_Y + 0.02, e * (hl + 0.1));
+      for (const x of [-1.4, 1.4]) this.B(g, 0.03, 0.9, 0.03, this.m.rail, x, DECK_Y + 0.45, e * 5.85);
+    }
+    this.truck(g, -4.75, 0.75); this.truck(g, 4.75, 0.75);
+    this.coupler(g, -hl - 0.2, -1); this.coupler(g, hl + 0.2, 1);
+    this.reg(g, off, hl);
+  }
+
+  /** Generator (power) car: boxy, louvred, a big radiator housing on the roof */
   private buildGen(off: number) {
     const g = new THREE.Group(); const hl = 7; const len = 14;
-    this.B(g, 3.1, 0.2, len, this.m.frame, 0, 0.55, 0);
-    for (const s of [-1, 1]) this.B(g, 0.35, 0.03, len, this.m.fmid, s * 1.55, 0.82, 0);
-    this.B(g, 3.0, 2.4, len - 1, this.m.body, 0, 2.0, 0);
-    this.sidePanelLines(g, len, 0.9, 3.1, 8);
-    // Louver panels (dense)
-    for (const s of [-1, 1]) for (let z = -5; z <= 5; z += 2.5) this.B(g, 0.04, 1.4, 2.2, this.m.bodyDk, s * 1.7, 2.0, z);
-    // Access doors with handles
-    for (const d of [{s: 1, z: -3}, {s: -1, z: 2}]) {
-      this.B(g, 0.04, 1.4, 2.5, this.m.bodyDk, d.s * 1.7, 1.8, d.z);
-      this.B(g, 0.02, 0.2, 0.02, this.m.pipe, d.s * 1.72, 1.8, d.z + 0.8);
-      // Hinges
-      this.C(g, 0.015, 0.015, 0.08, 6, this.m.fmid, d.s * 1.72, 2.2, d.z - 1.1);
-      this.C(g, 0.015, 0.015, 0.08, 6, this.m.fmid, d.s * 1.72, 1.4, d.z - 1.1);
+    this.deck(g, len);
+    const top = 3.65;
+    this.B(g, 3.0, top - DECK_Y, 12.8, this.m.body, 0, (top + DECK_Y) / 2, 0);
+    this.B(g, 3.06, 0.08, 12.8, this.m.bodyDk, 0, top + 0.02, 0);
+    this.seams(g, 1.505, -6.4, 6.4, DECK_Y + 0.05, top - 0.1, 8);
+    // louvred cooling-air intakes along both sides
+    for (const z of [-4.2, -1.4, 1.4]) this.louvres(g, 1.505, z, 2.65, 2.2, 1.2);
+    for (const s of [-1, 1]) {
+      // access doors with handles
+      for (const z of [3.6, 5.3]) {
+        this.B(g, 0.025, 1.8, 1.4, this.m.bodyDk, s * 1.51, DECK_Y + 1.05, z);
+        this.B(g, 0.03, 0.2, 0.03, this.m.pipe, s * 1.53, DECK_Y + 1.05, z + 0.55);
+      }
+      this.B(g, 0.03, 0.12, 12.4, this.m.bodyDk, s * 1.51, DECK_Y + 0.35, 0);
+      this.grabIrons(g, s * 1.53, [-6.2, 6.2]);
     }
-    // Twin exhaust
-    this.exhaust(g, -0.35, 3.4, 2, 1.0); this.exhaust(g, 0.35, 3.4, 2, 1.0);
-    // Radiator fans (detailed)
-    for (const z of [-3, 0]) {
-      this.C(g, 0.55, 0.55, 0.06, 20, this.m.fmid, 0, 3.45, z);
-      this.C(g, 0.1, 0.1, 0.08, 10, this.m.frame, 0, 3.50, z);
-      // Fan blades (cross)
-      for (const r of [0, Math.PI / 2]) { const bl = this.B(g, 0.9, 0.02, 0.08, this.m.frame, 0, 3.48, z); bl.rotation.y = r; }
+    this.sidePlates(g, 1.5, DECK_Y + 0.65, -2.8, 1.2);
+    // roof: raised radiator housing with two big fans, twin exhausts, beacon
+    this.B(g, 2.7, 0.45, 4.6, this.m.bodyDk, 0, top + 0.25, -3.0);
+    this.fan(g, 0, top + 0.5, -4.1, 0.55); this.fan(g, 0, top + 0.5, -1.9, 0.55);
+    for (const s of [-1, 1]) this.B(g, 0.03, 0.35, 4.2, this.m.grille, s * 1.36, top + 0.25, -3.0);
+    this.exhaust(g, -0.4, top, 2.3, 0.6); this.exhaust(g, 0.4, top, 2.3, 0.6);
+    this.B(g, 1.4, 0.18, 1.2, this.m.roofGear, 0, top + 0.1, 4.4); // silencer box
+    this.beacon(g, 0, top + 0.1, 5.8);
+    this.C(g, 0.012, 0.012, 0.8, 4, this.m.frame, 1.0, top + 0.4, 0.5);
+    // under the deck: big fuel tank, battery boxes
+    this.B(g, 2.4, 0.65, 5.0, this.m.frame, 0, 0.7, 0);
+    for (const z of [-1.6, 0, 1.6]) this.B(g, 2.46, 0.67, 0.08, this.m.fmid, 0, 0.7, z);
+    for (const s of [-1, 1]) this.B(g, 0.3, 0.4, 1.2, this.m.fmid, s * 1.25, 0.85, 3.2);
+    // end railings
+    for (const e of [-1, 1]) {
+      this.B(g, 2.9, 0.03, 0.03, this.m.rail, 0, DECK_Y + 0.95, e * 6.9);
+      for (const x of [-1.4, 1.4]) this.B(g, 0.03, 0.95, 0.03, this.m.rail, x, DECK_Y + 0.48, e * 6.9);
     }
-    // Cooling intakes
-    for (const z of [-5.5, 5.5]) this.B(g, 0.03, 0.6, 0.8, this.m.fmid, 1.7, 2.5, z);
-    // Fuel tank
-    this.B(g, 1.8, 0.4, 3, this.m.frame, 0, 0.5, 2);
-    // Conduit
-    this.C(g, 0.02, 0.02, len * 0.6, 6, this.m.pipe, 0.8, 3.25, 0, Math.PI / 2, 0);
-    this.C(g, 0.03, 0.03, len * 0.6, 6, this.m.frame, -1.7, 2.8, 0, Math.PI / 2, 0);
-    // "POWER" text
-    this.B(g, 0.03, 0.2, 1.2, this.m.blue, -1.7, 2.5, 0);
-    // Junction boxes
-    for (const z of [-4, 2]) this.B(g, 0.04, 0.3, 0.4, this.m.orange, -1.7, 1.5, z);
-    // Ground cable
-    this.C(g, 0.015, 0.015, 0.5, 4, this.m.green, 0.5, 0.5, -hl + 0.5);
-    this.handrails(g, len, 1.9); this.steps(g, len); this.warnStripes(g, len);
-    for (const z of [hl, -hl]) { this.ladder(g, 1.55, z); this.ladder(g, -1.55, z); }
-    this.coupler(g, -hl - 0.3, -1); this.coupler(g, hl + 0.3, 1); this.trucks(g, len);
-    this.addCarLighting(g, len);
+    this.truck(g, -4.9); this.truck(g, 4.9);
+    this.coupler(g, -hl - 0.2, -1); this.coupler(g, hl + 0.2, 1);
     this.reg(g, off, hl);
   }
 
-  private buildCrew(off: number) {
+  /**
+   * Lead power car (front of the consist): cab up front with the raked
+   * windscreen, then a narrower engine hood with walkways and handrails.
+   */
+  private buildLead(off: number) {
     const g = new THREE.Group(); const hl = 8; const len = 16;
-    this.B(g, 3.1, 0.2, len, this.m.frame, 0, 0.55, 0);
-    for (const s of [-1, 1]) this.B(g, 0.35, 0.03, len, this.m.fmid, s * 1.55, 0.82, 0);
-    this.B(g, 3.0, 3.1, len - 1, this.m.body, 0, 2.35, 0);
-    this.sidePanelLines(g, len, 0.9, 3.8, 9);
-    // Windows (two rows, many)
-    for (const s of [-1, 1]) for (let z = -6.5; z <= 6.5; z += 1.6) {
-      this.B(g, 0.05, 0.45, 0.6, this.m.win, s * 1.65, 1.9, z);
-      this.B(g, 0.05, 0.45, 0.6, this.m.win, s * 1.65, 3.2, z);
-      // Window sills
-      this.B(g, 0.04, 0.02, 0.65, this.m.fmid, s * 1.65, 1.64, z);
-      this.B(g, 0.04, 0.02, 0.65, this.m.fmid, s * 1.65, 2.94, z);
+    this.deck(g, len);
+    this.cab(g, 1);
+    // engine hood: narrower than the cab, so you see walkways either side
+    const top = 3.45, hw = 1.15, z0 = -7.5, z1 = 4.4;
+    this.B(g, hw * 2, top - DECK_Y, z1 - z0, this.m.body, 0, (top + DECK_Y) / 2, (z0 + z1) / 2);
+    this.B(g, hw * 2 + 0.06, 0.06, z1 - z0, this.m.bodyDk, 0, top + 0.02, (z0 + z1) / 2);
+    this.seams(g, hw + 0.005, z0, z1, DECK_Y + 0.05, top - 0.05, 8);
+    for (const s of [-1, 1]) {
+      // walkway tread plate and handrail along it
+      this.B(g, 0.38, 0.03, z1 - z0, this.m.fmid, s * 1.36, DECK_Y + 0.015, (z0 + z1) / 2);
+      this.handrail(g, s * 1.52, z0 + 0.1, z1 - 0.1);
+      // hood doors with latches
+      for (let z = z0 + 1.2; z < z1 - 0.5; z += 1.5) this.B(g, 0.03, 0.14, 0.03, this.m.pipe, s * (hw + 0.02), DECK_Y + 1.1, z);
     }
-    // Rear windshield
-    const rw = this.B(g, 1.4, 0.7, 0.05, this.m.win, 0, 2.8, -7.52); rw.rotation.x = 0.15;
-    // Rear lights + rear floodlight illuminating behind the consist
-    for (const x of [-0.65, 0.65]) { this.B(g, 0.3, 0.22, 0.08, this.m.frame, x, 1.7, -7.55); this.B(g, 0.22, 0.16, 0.04, this.m.hl, x, 1.7, -7.52); }
-    this.endStripes(g, -7.56);
-    this.beacon(g, 0, 4.25, 0);
-    // AC units with fans
-    for (const ac of [{x: 0.8, z: -2}, {x: -0.6, z: 3}]) {
-      this.B(g, 0.7, 0.25, 1.0, this.m.fmid, ac.x, 4.1, ac.z);
-      this.C(g, 0.2, 0.2, 0.04, 12, this.m.frame, ac.x, 4.25, ac.z);
-    }
-    // Antennas
-    this.C(g, 0.01, 0.01, 0.8, 4, this.m.frame, 0, 4.8, -1);
-    this.C(g, 0.01, 0.01, 0.6, 4, this.m.frame, 0.4, 4.6, 1);
-    // (No interior PointLight: a real light here cost every lit pixel in the
-    // scene a little, for a glow nobody could see through the windows.)
-    // End platforms with detailed railings
-    for (const e of [-1, 1]) {
-      this.B(g, 2.8, 0.03, 0.7, this.m.fmid, 0, 0.82, e * 7.8);
-      for (const rx of [-1.2, -0.4, 0.4, 1.2]) this.C(g, 0.015, 0.015, 0.6, 6, this.m.rail, rx, 1.1, e * 8.15);
-      this.B(g, 2.5, 0.02, 0.02, this.m.rail, 0, 1.4, e * 8.15);
-      this.B(g, 2.5, 0.02, 0.02, this.m.rail, 0, 1.1, e * 8.15);
-      // Doors
-      this.B(g, 0.6, 1.5, 0.04, this.m.bodyDk, 0, 1.6, e * 7.52);
-      this.B(g, 0.02, 0.15, 0.03, this.m.pipe, 0.2, 1.6, e * 7.55);
-    }
-    // Conduit
-    this.C(g, 0.02, 0.02, len * 0.5, 6, this.m.pipe, 1.0, 3.95, 0, Math.PI / 2, 0);
-    // "CREW" text
-    this.B(g, 0.03, 0.2, 1.0, this.m.blue, 1.65, 2.8, 2);
-    // Exit signs
-    for (const z of [-4, 4]) this.B(g, 0.03, 0.1, 0.2, this.m.exit, 1.65, 3.5, z);
-    // Fire extinguishers
-    this.C(g, 0.04, 0.04, 0.3, 10, this.m.red, -1.65, 1.3, -2);
-    this.C(g, 0.04, 0.04, 0.3, 10, this.m.red, 1.65, 1.3, 5);
-    // Storage bins
-    for (const e of [-1, 1]) this.B(g, 0.3, 0.4, 0.25, this.m.fmid, 1.0, 1.0, e * 7.6);
-    this.handrails(g, len, 2.1); this.steps(g, len); this.warnStripes(g, len);
-    for (const z of [hl, -hl]) { this.ladder(g, 1.55, z); this.ladder(g, -1.55, z); }
-    this.coupler(g, hl + 0.3, 1); this.trucks(g, len);
-    this.addCarLighting(g, len);
+    // radiator section at the back of the hood: louvres + big roof fans
+    this.louvres(g, hw + 0.005, -5.6, 2.55, 3.2, 1.3);
+    this.B(g, hw * 2, 0.25, 3.8, this.m.bodyDk, 0, top + 0.12, -5.5);
+    this.fan(g, 0, top + 0.27, -6.4, 0.5); this.fan(g, 0, top + 0.27, -4.6, 0.5);
+    // exhaust stacks and the dynamic-brake blister nearer the cab
+    this.exhaust(g, 0, top, -1.6, 0.55); this.exhaust(g, 0, top, -0.6, 0.55);
+    this.B(g, 1.8, 0.22, 1.8, this.m.roofGear, 0, top + 0.11, 2.2);
+    this.B(g, 1.5, 0.03, 1.5, this.m.grille, 0, top + 0.23, 2.2);
+    this.label(g, 1.1, 1.1 / 8, hw + 0.012, 2.3, 0.4).rotation.y = Math.PI / 2;
+    this.label(g, 1.1, 1.1 / 8, -hw - 0.012, 2.3, 0.4).rotation.y = -Math.PI / 2;
+    // rear platform railing
+    this.B(g, 2.9, 0.03, 0.03, this.m.rail, 0, DECK_Y + 0.95, -7.85);
+    // under the deck: fuel tank between the trucks
+    this.B(g, 2.4, 0.7, 6.0, this.m.frame, 0, 0.7, 0);
+    for (const z of [-2, 0, 2]) this.B(g, 2.46, 0.72, 0.08, this.m.fmid, 0, 0.7, z);
+    this.C(g, 0.07, 0.07, 0.04, 8, this.m.pipe, 1.21, 0.85, 1.0, 0, Math.PI / 2); // filler cap
+    this.truck(g, -5.6); this.truck(g, 5.6);
+    this.coupler(g, -hl - 0.2, -1); this.coupler(g, hl + 0.2, 1);
     this.reg(g, off, hl);
   }
 }
