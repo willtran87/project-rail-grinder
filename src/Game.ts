@@ -60,7 +60,8 @@ import { isColorblindMode, toggleColorblindMode } from './ui/palette';
 import { loadCareer, upgradeEffects } from './game/career';
 import { PerfOverlay } from './ui/PerfOverlay';
 import { PhotoMode } from './ui/PhotoMode';
-import { loadQuality, cycleQuality, QUALITY_PRESETS, type QualityLevel } from './core/quality';
+import { loadQuality, cycleQuality, QUALITY_PRESETS, isQualityManual, saveAutoQuality, type QualityLevel } from './core/quality';
+import { QualityWatcher } from './core/autoQuality';
 import { WorldBuilder } from './session/WorldBuilder';
 import { JobSession } from './session/JobSession';
 import { EventDirector } from './session/EventDirector';
@@ -109,6 +110,10 @@ export class Game {
   private pauseMenu!: HTMLElement;
   /** Graphics quality preset (key G) */
   private quality: QualityLevel = loadQuality();
+  /** Steps the preset down when play is slow, until the player picks one (autoQuality.ts) */
+  private qualityWatcher = new QualityWatcher();
+  /** The player chose the preset with G: leave it alone */
+  private qualityManual = isQualityManual();
   /** Career upgrade multipliers for the current job (heat / removal / contact width) */
   upgrades = upgradeEffects(loadCareer().upgrades);
   /** Rail grinder consist (built by ensureGrinder) */
@@ -224,6 +229,26 @@ export class Game {
     this.weather.update(dt, target);
     if (this.input.wasKeyPressed('n')) this.dayNight.cycleTime();
     if (this.input.wasKeyPressed('p')) this.weather.toggle();
+  }
+
+  /**
+   * Automatic graphics quality (core/autoQuality.ts): while the player hasn't
+   * picked a preset with G, step down one level when play has been slow for
+   * a few seconds. Only real play counts (not menus, loading or pauses).
+   */
+  private watchQuality(): void {
+    // (Not in automated test runs: screenshots and the bot need a fixed preset)
+    if (this.qualityManual || navigator.webdriver) return;
+    const playing = this.gameStarted && !this.isPaused && !this.jobComplete && !this.inspectionPass
+      && !this.loading && !this.settingsMenu.isOpen && !this.photoMode.active && !this.ghostReplay.active
+      && !this.engine.isCompiling && document.visibilityState === 'visible';
+    const next = this.qualityWatcher.frame(this.engine.frameMs, playing, this.quality);
+    if (!next) return;
+    this.quality = next;
+    saveAutoQuality(next); // start there next time too
+    this.applyQuality();
+    this.engine.prewarm(false); // shadows on/off change shaders: compile in the background
+    this.floatingScore.show(`GRAPHICS: ${next.toUpperCase()} (AUTO · G TO CHANGE)`, '#ffffff', undefined, undefined, 'low');
   }
 
   /**
@@ -381,7 +406,7 @@ export class Game {
     this.jobSelect = new JobSelect();
     this.settingsMenu = new SettingsMenu({
       getQuality: () => this.quality,
-      cycleQuality: () => { this.quality = cycleQuality(this.quality); this.applyQuality(); this.engine.prewarm(false); },
+      cycleQuality: () => { this.quality = cycleQuality(this.quality); this.qualityManual = true; this.applyQuality(); this.engine.prewarm(false); },
       getColorblind: () => isColorblindMode(),
       toggleColorblind: () => { toggleColorblindMode(); },
     });
@@ -472,6 +497,7 @@ export class Game {
     this.touch?.setVisible(this.gameStarted && !this.jobComplete && !this.inspectionPass && !this.isPaused);
     this.touch?.syncGrinding(this.isGrinding);
     this.perfOverlay.update(this.engine.renderer.info.render);
+    this.watchQuality();
     // The groove (#43) only lasts while a job is really being played
     if (!this.gameStarted || this.isPaused || this.jobComplete || this.inspectionPass || this.loading
         || this.settingsMenu.isOpen || this.photoMode.active) this.moments.idle();
@@ -493,6 +519,7 @@ export class Game {
     if (this.input.wasKeyPressed('`')) this.perfOverlay.toggle();
     if (this.input.wasKeyPressed('g')) {
       this.quality = cycleQuality(this.quality);
+      this.qualityManual = true;
       this.applyQuality();
       // Shadows on/off changes every material's shader: recompile in the
       // background (the picture holds for a moment) rather than freezing
