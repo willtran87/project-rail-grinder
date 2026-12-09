@@ -15,6 +15,7 @@
 import * as THREE from 'three';
 import type { RailTrack } from '../rail/RailTrack';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { groundHeightAt } from './Terrain';
 
 /** Work-zone speed limit (m/s) — about 8 mph */
 export const WORK_ZONE_SPEED = 3.6;
@@ -54,7 +55,9 @@ export class TrackCrews {
   private place(obj: THREE.Object3D, dist: number, lateral: number): void {
     const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(this.track.totalLength - 0.1, dist)));
     obj.position.copy(tp.position).addScaledVector(tp.right, lateral);
-    obj.position.y = -0.6;
+    // Stand on the actual ground (the terrain rolls; it used to be flat at -0.6).
+    // TrackCrews is built after the job's terrain, so groundHeightAt is ready.
+    obj.position.y = groundHeightAt(obj.position.x, obj.position.z);
     obj.rotation.y = Math.atan2(tp.forward.x, tp.forward.z);
   }
 
@@ -156,10 +159,25 @@ export class TrackCrews {
    * Animate: workers step back and wave while the consist is near them.
    * @param consistFrom / consistTo - track distances the consist covers
    */
+  /** A section was just finished here: crews within reach wave until cheerUntil (see cheer) */
+  private cheerAt = 0;
+  private cheerUntil = -1;
+
+  /**
+   * Section finished (#46): any crew within ~150 m of `dist` waves for a
+   * few seconds, even if the consist isn't right beside them.
+   */
+  cheer(dist: number, seconds = 4): void {
+    this.cheerAt = dist;
+    this.cheerUntil = this.time + seconds;
+  }
+
   update(dt: number, consistFrom: number, consistTo: number): void {
     this.time += dt;
+    const cheering = this.time < this.cheerUntil;
     for (const c of this.crews) {
-      const near = consistTo > c.dist - 45 && consistFrom < c.dist + 25;
+      const near = (consistTo > c.dist - 45 && consistFrom < c.dist + 25)
+        || (cheering && Math.abs(c.dist - this.cheerAt) < 150);
       for (const w of c.workers) {
         const target = near ? 1 : 0;
         const k = Math.min(1, dt * 2.5);

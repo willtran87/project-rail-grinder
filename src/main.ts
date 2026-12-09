@@ -2,18 +2,51 @@
  * Staying on Track - Rail Grinding Simulator
  * Entry point. Shows title screen, then starts game on click.
  *
+ * Start-up order:
+ *   1. core/startup (imported first): upgrade an old save before anything
+ *      reads it (see core/migrate.ts)
+ *   2. the title screen gets its extras (version, What's new, Settings,
+ *      Credits, Fullscreen: ui/TitleMenu.ts) and loses its "loading" bar
+ *   3. a click on the title starts the game
+ *
  * The game is set up WHILE the title fades out (not after): the fade is an
  * opacity transition, which the browser animates on its own compositor
  * thread, so it stays smooth even while the main thread is busy building the
  * game. The job menu sits just under the title and is ready when it clears.
  */
 
+import './core/startup'; // must stay the first import (see above)
 import { Game } from './Game';
 import { JobSelect } from './ui/JobSelect';
 import { loadStats } from './game/meta';
+import { addTitleMenu } from './ui/TitleMenu';
+import { setCurtainImage } from './ui/ScreenFade';
 
 const titleScreen = document.getElementById('title-screen')!;
 const FADE_MS = 500;
+
+// Title extras: version, What's new, Settings, Credits, Fullscreen
+addTitleMenu(titleScreen);
+
+// The code has loaded: swap the title's "loading" bar for "click to start"
+// (index.html shows the bar until this class is set: see its round-4 block)
+document.body.classList.add('booted');
+// On a touch screen it's a tap, not a click
+const touchScreen = window.matchMedia('(pointer: coarse)').matches;
+if (touchScreen) {
+  const start = document.getElementById('title-start');
+  if (start && start.textContent?.includes('CLICK TO START')) start.textContent = 'TAP TO START';
+}
+
+// Keep a still of the title art for the loading curtain (ui/ScreenFade.ts),
+// taken when the browser is idle so it never slows the title down
+const grabTitleArt = () => {
+  const art = document.getElementById('title-art') as HTMLCanvasElement | null;
+  if (!art || art.width === 0) return;
+  try { setCurtainImage(art.toDataURL('image/jpeg', 0.7)); } catch { /* blocked: the curtain stays plain */ }
+};
+const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+setTimeout(() => (idle ? idle(grabTitleArt, { timeout: 2000 }) : grabTitleArt()), 800);
 
 // CONTINUE: a returning player goes straight into the contract we'd suggest
 // (the same one as the UP NEXT card on the job menu)
@@ -27,7 +60,7 @@ try {
     if (btn && label) {
       label.textContent = `${rec.job.name.split(' — ')[0]} · ${rec.why}`;
       btn.style.display = 'block';
-      if (start) start.textContent = 'OR CLICK ANYWHERE FOR THE JOB MENU';
+      if (start) start.textContent = `OR ${touchScreen ? 'TAP' : 'CLICK'} ANYWHERE FOR THE JOB MENU`;
       btn.addEventListener('click', () => { continueJob = rec.job; });
     }
   }

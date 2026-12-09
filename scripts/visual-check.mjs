@@ -28,21 +28,31 @@ const MAX_CHANGED = 0.04;
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1')), '..');
 const baseDir = path.join(root, 'visual', 'baseline');
-const curDir = path.join(root, 'visual', 'current');
+const curDir = process.env.VISUAL_OUT ? path.resolve(process.env.VISUAL_OUT) : path.join(root, 'visual', 'current');
 fs.mkdirSync(baseDir, { recursive: true });
 fs.mkdirSync(curDir, { recursive: true });
 
-/** Each scene: a job, time of day, weather and camera view */
+/**
+ * Each scene: a job, time of day, weather and camera view.
+ * `hud` scenes keep the interface on screen (IMPROVEMENTS.md #6), as a player
+ * who has done a few jobs (so every HUD layer shows):
+ *   'grinding' - a few seconds into grinding the first section
+ *   'results'  - the results screen (keep it last: it stays open)
+ */
 const SCENES = [
   { name: 'prairie-day-chase', job: 0, time: 'day', rain: 0, view: 'chase' },
   { name: 'mountain-dusk-side', job: 1, time: 'dusk', rain: 0, view: 'side' },
   { name: 'city-night-overview', job: 2, time: 'night', rain: 0, view: 'overview' },
   { name: 'coast-rain-chase', job: 3, time: 'day', rain: 0.8, view: 'chase' },
+  // (sparks and live readouts differ a little run to run: a looser limit)
+  { name: 'hud-grinding', job: 1, time: 'day', rain: 0, view: 'chase', hud: 'grinding', maxChanged: 0.12 },
+  { name: 'results', job: 1, time: 'day', rain: 0, view: 'chase', hud: 'results' },
 ];
 
-const server = await createServer({ root, server: { port: 5199, strictPort: true }, logLevel: 'error' });
+// hmr: false - a file saved mid-run must not reload the page under the test
+const server = await createServer({ root, server: { port: Number(process.env.VISUAL_PORT || 5199), strictPort: true, hmr: false }, logLevel: 'error' });
 await server.listen();
-const url = 'http://localhost:5199/project-rail-grinder/?unlock';
+const url = `http://localhost:${Number(process.env.VISUAL_PORT || 5199)}/project-rail-grinder/?unlock`;
 
 const browser = await chromium.launch({
   headless: true,
@@ -68,6 +78,11 @@ try {
     await page.evaluate(async (sc) => {
       const g = window.game;
       const { JOBS } = await import('/project-rail-grinder/src/ui/JobSelect.ts');
+      if (sc.hud) {
+        // A player with a few jobs behind them: the whole HUD is shown
+        const meta = await import('/project-rail-grinder/src/game/meta.ts');
+        const st = meta.loadStats(); st.jobs = 6; meta.saveStats(st);
+      }
       g.jobSelect.hide();
       g.isFirstJob = false;
       g.currentJob = JOBS[sc.job];
@@ -75,7 +90,7 @@ try {
       document.getElementById('report-start-btn')?.click();
       g.gameStarted = true;
       g.guidedTutorial.active = false;
-      document.body.classList.add('cinematic');
+      document.body.classList.toggle('cinematic', !sc.hud);
       g.dayNight.autoAdvance = false;
       g.dayNight.setTime(sc.time);
       g.weather.auto = false;
@@ -83,7 +98,39 @@ try {
       g.weather['targetIntensity'] = sc.rain;
       g.camera.angle = sc.view;
       g.engine.timeScale = 1;
+      if (sc.hud === 'grinding') {
+        // Drive to the first section and grind it, aiming at the worst hump
+        // (the same idea as the play-test bot in scripts/playtest.mjs)
+        const keys = new Set();
+        g.input.isKeyDown = (k) => keys.has(k);
+        const t = g.track;
+        g.engine.onUpdate(() => {
+          if (!g.gameStarted || g.jobComplete) return;
+          keys.clear();
+          if (g.grinderPosition < t.sectionOffset + 0.1 && !g.isGrinding) { keys.add('w'); return; }
+          keys.add(' ');
+          const vi = t.getSegmentIndex(g.grinderPosition);
+          for (const rail of ['left', 'right']) {
+            const z = g.worstZonesFor(t.getProfile(vi, rail)).filter((q) => q.severity > g.targetProfile.tolerance)[0];
+            const want = Math.max(-40, Math.min(40, (z ? z.centerX : 0) / 0.7));
+            const ang = g.stoneAngle[rail];
+            if (want > ang + 1.2) keys.add(rail === 'left' ? 'e' : 'u');
+            else if (want < ang - 1.2) keys.add(rail === 'left' ? 'q' : 'o');
+          }
+        });
+      }
       await new Promise((r) => setTimeout(r, 3000));
+      if (sc.hud === 'results') {
+        // Finish every section and open the results screen (one delayed train,
+        // so the "why stars were lost" panel has something to say)
+        for (let i = 0; i < g.sectionCount; i++) if (!g.segmentCompleted[i]) g.completeSegment(i, 0.85);
+        g.deadline.missedWindows = 1;
+        g.hud.missedAt = [252];
+        g.jobComplete = true;
+        g.results['showCompletionReport']();
+        // Let the stars and pay count-up finish
+        await new Promise((r) => setTimeout(r, 2600));
+      }
       // Freeze game time so moving things (trains, tumbleweeds, birds) hold still for the shot
       g.engine.timeScale = 0;
       await new Promise((r) => setTimeout(r, 300));
@@ -112,7 +159,7 @@ try {
       }
       return n / (da.length / 4);
     }, [`data:image/png;base64,${fs.readFileSync(file).toString('base64')}`, `data:image/png;base64,${fs.readFileSync(base).toString('base64')}`, PIXEL_TOLERANCE]);
-    const ok = changed <= MAX_CHANGED;
+    const ok = changed <= (sc.maxChanged ?? MAX_CHANGED);
     if (!ok) failed++;
     console.log(`  ${ok ? 'ok  ' : 'FAIL'}      ${sc.name}  (${(changed * 100).toFixed(1)}% of pixels changed)`);
   }

@@ -7,6 +7,9 @@
  *   PULSE   a bass note on the beat: while grinding
  *   TICKS   noise "clacks" on the eighths: while grinding with a combo going
  *   ARP     a bright arpeggio over the chord: combo 3+, brighter at 5+
+ *   FLOW    "in the groove": a warm sine glow under the chord plus soft
+ *           off-beat bell notes up high. Switched by setFlow(true/false),
+ *           on top of whatever level is playing.
  *
  * `setIntensity(level)` picks the layers (Game calls it every frame from what
  * is happening); `sting()` plays a little rising flourish (perfect pass).
@@ -38,6 +41,10 @@ export class Music {
   private beatGain: GainNode;
   private arpGain: GainNode;
   private arpFilter: BiquadFilterNode;
+  /** Flow layer: a held glow (two sines following the chord) + off-beat bells */
+  private flowGain: GainNode;
+  private flowGlow: OscillatorNode[] = [];
+  private flow = false;
   private nextBeat = 0;
   private beatIndex = 0;
   private level = 0;
@@ -74,7 +81,32 @@ export class Music {
     this.arpGain.gain.value = 0;
     this.arpFilter.connect(this.arpGain);
     this.arpGain.connect(this.out);
+    // Flow layer (silent until setFlow(true))
+    this.flowGain = ctx.createGain();
+    this.flowGain.gain.value = 0;
+    this.flowGain.connect(this.out);
+    const glowLevel = ctx.createGain();
+    glowLevel.gain.value = 0.022; // two sines: quiet, a warmth more than a sound
+    glowLevel.connect(this.flowGain);
+    for (const n of [12, 19]) { // an octave and a fifth above the root
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = semi(CHORDS[0].root * 2, n);
+      o.connect(glowLevel);
+      o.start();
+      this.flowGlow.push(o);
+    }
     this.nextBeat = ctx.currentTime + 0.1;
+  }
+
+  /**
+   * "In the groove" layer on/off. Fades in over ~1 s; when the groove is
+   * broken it drops out fast (~0.3 s) so you notice losing it.
+   */
+  setFlow(on: boolean): void {
+    if (on === this.flow) return;
+    this.flow = on;
+    this.flowGain.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, on ? 0.35 : 0.1);
   }
 
   /** 0..1 music volume (Settings) */
@@ -121,6 +153,14 @@ export class Music {
       this.padOsc[0].frequency.setTargetAtTime(chord.root * 2, time, 0.15);
       this.padOsc[1].frequency.setTargetAtTime(semi(chord.root * 2, chord.tones[2]), time, 0.15);
       this.padOsc[2].frequency.setTargetAtTime(semi(chord.root * 2, chord.tones[1]), time, 0.15);
+      // (the flow glow follows the chord too, even while silent, so it fades in in tune)
+      this.flowGlow[0].frequency.setTargetAtTime(semi(chord.root * 2, 12), time, 0.2);
+      this.flowGlow[1].frequency.setTargetAtTime(semi(chord.root * 2, 12 + chord.tones[2]), time, 0.2);
+    }
+    // Flow bells: soft sine notes on the off-beats, high over the chord
+    if (this.flow && (eighth === 3 || eighth === 6 || eighth === 7)) {
+      const k = eighth === 3 ? 2 : eighth === 6 ? 1 : 3; // fifth, third, octave
+      this.tone(semi(chord.root * 8, chord.tones[k]), time, 0.45, 0.03, 'sine', this.flowGain);
     }
     if (this.level >= 2 && eighth % 4 === 0) this.tone(chord.root, time, 0.32, 0.16, 'sine', this.beatGain);
     if (this.level >= 3) this.tick(time, eighth % 2 === 0 ? 0.05 : 0.025);

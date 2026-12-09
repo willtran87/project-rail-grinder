@@ -1,20 +1,36 @@
 /**
- * SparkSystem - Grinding spark particles from multiple grindstone positions.
+ * SparkSystem - Grinding sparks from every grindstone at once.
  *
- * The RG400 has 4 grinding cars, each with multiple grindstones.
- * Sparks spray from ALL active grinding points simultaneously,
- * creating the signature "river of fire" effect.
+ * The consist has 4 grinding cars × 16 stones (8 over each rail). Sparks
+ * spray from all of them, mostly out to the side of each rail and trailing
+ * backward, with the odd bigger "fountain" pop — the signature river of fire.
+ *
+ * Drawn twice from ONE shared buffer (no extra uploads):
+ *   - `streaks`: each spark is a short line, bright hot head → dim tail
+ *   - `heads`:   a soft glowing dot on each bright head, so the sparks read
+ *                as more than 1-pixel lines (bloom turns them into halos)
+ * The first CONTACT_SLOTS entries are not flying sparks but the white-hot
+ * contact patches where each stone meets the rail (see setContactGlow).
  */
 
 import * as THREE from 'three';
 
-const MAX_SPARKS = 800;
+/** Most sparks that can fly at once (the buffers are this big) */
+const MAX_SPARKS = 1600;
+/** Reserved slots at the start of the buffers for the stone contact glows */
+export const CONTACT_SLOTS = 64;
 const GRAVITY = -9.8;
-const SPARK_LIFETIME = 1.2;
+const SPARK_LIFETIME = 1.1;
+/** Sparks per second from the whole consist at intensity 1 (~50% pressure) */
+const SPARK_RATE = 1100;
+/** Fountain pops per second (a stone throws a big spray now and then) */
+const POP_RATE = 5;
 /** Streak length: the tail trails this many seconds of travel behind the head */
-const TRAIL_SECONDS = 0.035;
+const TRAIL_SECONDS = 0.06;
 /** New sparks are brighter than white so the bloom pass makes them glow */
-const HEAT_GLOW = 2.4;
+const HEAT_GLOW = 2.6;
+/** Sparks land on the ballast this far below the rail top they came from */
+const FLOOR_BELOW_RAIL = 0.28;
 
 interface Spark {
   position: THREE.Vector3;
@@ -22,13 +38,48 @@ interface Spark {
   age: number;
   maxAge: number;
   alive: boolean;
+  /** Height of the ballast under this spark (world y) */
+  floor: number;
 }
 
 export interface EmitPoint {
   position: THREE.Vector3;
   forward: THREE.Vector3;
   right: THREE.Vector3;
+  /** Which rail: -1 left, +1 right (sparks fly mostly outward), 0 = either way */
+  side?: number;
 }
+
+// Glowing dots for the spark heads. Point size grows with the colour's
+// brightness, so dim tails and cooled sparks shrink away to nothing.
+const headVertex = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_vertex>
+  uniform float uScale;   // render pixels per metre at distance 1
+  uniform float uSize;    // dot size (m) of a spark at brightness 1
+  varying vec3 vColor;
+  void main() {
+    vColor = color;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    #include <logdepthbuf_vertex>
+    float bright = max(color.r, max(color.g, color.b));
+    float px = uSize * bright * uScale / max(0.5, -mv.z);
+    gl_PointSize = bright < 0.45 ? 0.0 : clamp(px, 1.0, 7.0);
+  }
+`;
+const headFragment = /* glsl */ `
+  #include <common>
+  #include <logdepthbuf_pars_fragment>
+  varying vec3 vColor;
+  void main() {
+    #include <logdepthbuf_fragment>
+    float d = length(gl_PointCoord - 0.5);
+    float a = smoothstep(0.5, 0.05, d);
+    if (a < 0.02) discard;
+    gl_FragColor = vec4(vColor * a * 0.55, 1.0); // additive
+  }
+`;
 
 export class SparkSystem {
   /**
@@ -36,10 +87,13 @@ export class SparkSystem {
    * of travel), 2 vertices each: a bright hot head and a dim fading tail.
    */
   readonly streaks: THREE.LineSegments;
+  /** Glow dots on the spark heads and contact patches (same buffers) */
+  readonly heads: THREE.Points;
   private sparks: Spark[] = [];
   private positions: Float32Array;
   private colors: Float32Array;
   private geometry: THREE.BufferGeometry;
+  private headUniforms = { uScale: { value: 470 }, uSize: { value: 0.035 } };
 
   /** How brightly the sparks would light their surroundings (see GrindEffects) */
   readonly sparkLight = { position: new THREE.Vector3(), intensity: 0 };
@@ -50,11 +104,20 @@ export class SparkSystem {
   private intensity = 1;
   /** 0..1 stone heat (see setEmitPoints) */
   private heat = 0;
-  /** Indices of dead sparks, ready to reuse (no searching through all 800) */
+  /** Sparks owed but not emitted yet (emission is per second, not per frame) */
+  private emitDebt = 0;
+  private popDebt = 0;
+  /** Round-robin position in emitPoints */
+  private nextPoint = 0;
+  /** Indices of dead sparks, ready to reuse (no searching through all of them) */
   private freeIdx: number[] = [];
   private aliveCount = 0;
+  /** Sparks in use for this quality level (≤ MAX_SPARKS) */
+  private limit = MAX_SPARKS;
   /** The buffers already show no sparks: nothing to update or upload */
   private idle = true;
+  /** Contact glows currently written into the reserved slots */
+  private contactCount = 0;
 
   constructor() {
     // 2 vertices (head + tail) per spark
@@ -68,12 +131,13 @@ export class SparkSystem {
         age: 0,
         maxAge: SPARK_LIFETIME,
         alive: false,
+        floor: -100,
       });
-      // Hide all initially (park both ends below the ground)
-      this.positions[i * 6 + 1] = -100;
-      this.positions[i * 6 + 4] = -100;
-      this.freeIdx.push(MAX_SPARKS - 1 - i); // pop() hands out 0, 1, 2 …
+      // Hide all initially (park both ends far below the ground)
+      this.positions[i * 6 + 1] = -1000;
+      this.positions[i * 6 + 4] = -1000;
     }
+    this.rebuildFreeList();
 
     this.geometry = new THREE.BufferGeometry();
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
@@ -85,16 +149,52 @@ export class SparkSystem {
       transparent: true,
       depthWrite: false,
     });
-
     this.streaks = new THREE.LineSegments(this.geometry, material);
     this.streaks.frustumCulled = false;
 
+    this.heads = new THREE.Points(this.geometry, new THREE.ShaderMaterial({
+      uniforms: this.headUniforms,
+      vertexShader: headVertex,
+      fragmentShader: headFragment,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    this.heads.frustumCulled = false;
+    this.heads.renderOrder = 6;
+  }
+
+  /** Spark slots handed out: everything after the contact slots, up to `limit` */
+  private rebuildFreeList(): void {
+    this.freeIdx.length = 0;
+    for (let i = this.limit - 1; i >= CONTACT_SLOTS; i--) this.freeIdx.push(i); // pop() hands out low numbers first
   }
 
   /**
-   * Set multiple emit points (one per grindstone or grinding car).
-   * Call each frame while grinding with all active grind positions.
+   * Graphics quality: 0.25 (Low) … 1 (High). Fewer sparks on slow machines,
+   * and no glow dots on Low (the streaks alone still read fine).
    */
+  setQuality(amount: number): void {
+    const limit = Math.round(MAX_SPARKS * THREE.MathUtils.clamp(0.4 + amount * 0.6, 0.4, 1));
+    this.headsEnabled = amount >= 0.5;
+    if (limit === this.limit) return;
+    this.limit = limit;
+    // Kill everything in flight and start again with the new budget
+    for (let i = CONTACT_SLOTS; i < MAX_SPARKS; i++) {
+      this.sparks[i].alive = false;
+      this.positions[i * 6 + 1] = -1000;
+      this.positions[i * 6 + 4] = -1000;
+    }
+    this.aliveCount = 0;
+    this.rebuildFreeList();
+    this.idle = false; // upload the parked positions once
+  }
+  private headsEnabled = true;
+
+  /** Render pixels per metre at 1 m (same number as the dust uses) */
+  setPixelScale(scale: number): void { this.headUniforms.uScale.value = scale; }
+
   /**
    * @param intensity - ~pressure / 50: more pressure, more sparks
    * @param heat - 0..1 stone heat: hot stones throw longer, whiter-hot sparks
@@ -108,85 +208,129 @@ export class SparkSystem {
 
   /** Spark colour: 'good' orange-white, 'off' dull red, 'over' blue-white */
   mode: 'good' | 'off' | 'over' = 'good';
+  /** 0..1 "in the groove" amount: tints on-target sparks gold (GrindEffects eases it) */
+  flow = 0;
 
   stopEmitting(): void {
     this.emitting = false;
     this.emitPoints = [];
+    this.emitDebt = 0;
+    this.setContactGlow(null, 0, 0);
+  }
+
+  /**
+   * The white-hot patch where each stone touches the rail: a glowing dot per
+   * point (first `count` of `points`), `brightness` ~1..3. null/0 = off.
+   */
+  setContactGlow(points: EmitPoint[] | null, count: number, brightness: number): void {
+    const n = points ? Math.min(count, CONTACT_SLOTS) : 0;
+    for (let i = 0; i < Math.max(n, this.contactCount); i++) {
+      const v = i * 6;
+      if (i >= n || !points) {
+        this.positions[v + 1] = -1000; this.positions[v + 4] = -1000;
+        continue;
+      }
+      const p = points[i].position;
+      // flicker each patch a little on its own
+      const b = brightness * (0.75 + Math.random() * 0.5);
+      // zero-length line (invisible as a streak) — the glow dot draws it
+      this.positions[v] = p.x; this.positions[v + 1] = p.y + 0.02; this.positions[v + 2] = p.z;
+      this.positions[v + 3] = p.x; this.positions[v + 4] = p.y + 0.02; this.positions[v + 5] = p.z;
+      this.colors[v] = b; this.colors[v + 1] = b * 0.62; this.colors[v + 2] = b * 0.25;
+      this.colors[v + 3] = 0; this.colors[v + 4] = 0; this.colors[v + 5] = 0;
+    }
+    if (n !== this.contactCount || n > 0) this.idle = false;
+    this.contactCount = n;
   }
 
   update(dt: number): void {
-    // Emit new sparks from all points
+    // Emit new sparks: a steady rate per second, shared round the stones
     if (this.emitting && this.emitPoints.length > 0) {
-      // Distribute sparks across all emit points
-      const sparksPerPoint = Math.max(1, Math.floor((this.intensity * 6) / this.emitPoints.length));
-      for (const ep of this.emitPoints) {
-        for (let i = 0; i < sparksPerPoint; i++) {
-          this.emitSpark(ep);
-        }
+      this.emitDebt += SPARK_RATE * this.intensity * dt;
+      const pts = this.emitPoints;
+      while (this.emitDebt >= 1) {
+        this.emitDebt--;
+        this.nextPoint = (this.nextPoint + 1) % pts.length;
+        this.emitSpark(pts[this.nextPoint], 1);
+      }
+      // Now and then one stone throws a big fountain
+      this.popDebt += POP_RATE * Math.min(1.5, this.intensity) * dt;
+      while (this.popDebt >= 1) {
+        this.popDebt--;
+        const ep = pts[Math.floor(Math.random() * pts.length)];
+        const n = 10 + Math.floor(Math.random() * 10);
+        for (let i = 0; i < n; i++) this.emitSpark(ep, 1.5);
       }
     }
 
     // Nothing alive and nothing on screen: skip the loop and the GPU upload
-    if (this.aliveCount === 0 && this.idle) {
+    if (this.aliveCount === 0 && this.contactCount === 0 && this.idle) {
       this.sparkLight.intensity *= 0.9;
       this.streaks.visible = false;
+      this.heads.visible = false;
       return;
     }
     this.streaks.visible = true;
+    this.heads.visible = this.headsEnabled;
 
-    // Update existing sparks
-    for (let i = 0; i < MAX_SPARKS; i++) {
+    // Update the flying sparks
+    for (let i = CONTACT_SLOTS; i < this.limit; i++) {
       const spark = this.sparks[i];
+      if (!spark.alive) continue; // parked when it died
       const v = i * 6; // head vertex at v, tail vertex at v + 3
-      if (!spark.alive) {
-        this.positions[v + 1] = -100;
-        this.positions[v + 4] = -100;
-        continue;
-      }
 
       spark.age += dt;
       if (spark.age >= spark.maxAge) {
         spark.alive = false;
         this.freeIdx.push(i);
         this.aliveCount--;
-        // park it now (the dead-spark branch above won't run until next frame)
-        this.positions[v + 1] = -100;
-        this.positions[v + 4] = -100;
+        this.positions[v + 1] = -1000;
+        this.positions[v + 4] = -1000;
         continue;
       }
 
-      // Physics
+      // Physics (a little air drag so the fast ones slow and curve down)
       spark.velocity.y += GRAVITY * dt;
+      spark.velocity.multiplyScalar(1 - dt * 0.5);
       spark.position.addScaledVector(spark.velocity, dt);
 
-      // Ground bounce
-      if (spark.position.y < -0.5) {
-        spark.position.y = -0.5;
-        spark.velocity.y *= -0.3;
-        spark.velocity.x *= 0.7;
-        spark.velocity.z *= 0.7;
-        spark.maxAge -= 0.2;
+      // Hitting the ballast: about half die in the stones, the rest bounce
+      // and skitter on (so the ground doesn't fill up with a glowing carpet)
+      if (spark.position.y < spark.floor) {
+        spark.position.y = spark.floor;
+        spark.velocity.y *= -0.35;
+        spark.velocity.x *= 0.6;
+        spark.velocity.z *= 0.6;
+        spark.maxAge = Math.random() < 0.5 ? spark.age : spark.maxAge - 0.2;
       }
 
-      // Color: white → yellow → orange → red → dark
+      // Colour: white → yellow → orange → red → dark
       const t = spark.age / spark.maxAge;
       let r: number, g: number, b: number;
       if (t < 0.1) {
         r = 1.0; g = 0.95; b = 0.7;
       } else if (t < 0.3) {
-        r = 1.0; g = 0.7; b = 0.2;
+        r = 1.0; g = 0.75; b = 0.25;
       } else if (t < 0.6) {
         const s = (t - 0.3) / 0.3;
-        r = 1.0; g = 0.7 - s * 0.5; b = 0.2 - s * 0.15;
+        r = 1.0; g = 0.75 - s * 0.5; b = 0.25 - s * 0.2;
       } else {
         const s = (t - 0.6) / 0.4;
-        r = 1.0 - s * 0.6; g = 0.2 - s * 0.2; b = 0.05;
+        r = 1.0 - s * 0.6; g = 0.25 - s * 0.25; b = 0.05;
       }
 
       if (this.mode === 'over') { const k = 1 - t; r = r * 0.6 + 0.3 * k; g = g * 0.6 + 0.4 * k; b = Math.max(b, 0.95 * k); }
       else if (this.mode === 'off') { g *= 0.55; b *= 0.4; }
+      else if (this.flow > 0) {
+        // "In the groove": rich gold sparks that stay golden as they cool
+        // (instead of fading to red). flow eases 0..1 (see setFlow in GrindEffects)
+        const f = this.flow;
+        r += (1.0 - r) * f;
+        g += (0.82 - t * 0.3 - g) * f;
+        b += (0.28 * (1 - t) - b) * f;
+      }
 
-      // Head: hot (brighter than white early on → bloom), cooling with age
+      // Head: hot (brighter than white early on → bloom), cooling with age.
       // Hotter stones: sparks stay white-hot longer (and glow harder)
       const heat = 1 + (HEAT_GLOW * (1 + this.heat * 0.6) - 1) * (1 - t);
       this.colors[v] = r * heat;
@@ -207,7 +351,7 @@ export class SparkSystem {
 
     this.geometry.attributes.position.needsUpdate = true;
     this.geometry.attributes.color.needsUpdate = true;
-    this.idle = this.aliveCount === 0; // this upload already shows them all gone
+    this.idle = this.aliveCount === 0 && this.contactCount === 0; // this upload shows them all gone
 
     // Spark light follows the middle emit point
     if (this.emitting && this.emitPoints.length > 0) {
@@ -222,9 +366,9 @@ export class SparkSystem {
 
   /**
    * One-off celebratory fountain: `count` sparks shooting up and outward
-   * from `origin` (used when a section is completed).
+   * from `origin` (used when a section or block is completed).
    */
-  burst(origin: THREE.Vector3, count: number): void {
+  burst(origin: THREE.Vector3, count: number, up = 1): void {
     for (let i = 0; i < count; i++) {
       const spark = this.freeSpark();
       if (!spark) return;
@@ -232,14 +376,14 @@ export class SparkSystem {
       spark.age = 0;
       spark.maxAge = SPARK_LIFETIME * (0.7 + Math.random() * 0.6);
       spark.position.copy(origin);
+      spark.floor = origin.y - FLOOR_BELOW_RAIL;
       const a = Math.random() * Math.PI * 2;
       const out = 0.5 + Math.random() * 1.5;
-      spark.velocity.set(Math.cos(a) * out, 4 + Math.random() * 4, Math.sin(a) * out);
+      spark.velocity.set(Math.cos(a) * out, (4 + Math.random() * 4) * up, Math.sin(a) * out);
     }
   }
 
-  /** Find a spark slot that isn't in use (or null if all 800 are flying) */
-  /** A dead spark to reuse (the caller makes it alive), or null if all 800 are flying */
+  /** A dead spark to reuse (the caller makes it alive), or null if all are flying */
   private freeSpark(): Spark | null {
     const i = this.freeIdx.pop();
     if (i === undefined) return null;
@@ -247,34 +391,37 @@ export class SparkSystem {
     return this.sparks[i];
   }
 
-  private emitSpark(ep: EmitPoint): void {
+  /**
+   * One spark from a stone. They leave the rail head mostly out to the
+   * field side (away from the track centre), trailing backward, in low
+   * arcs; a few go inward under the car. `boost` > 1 = a fountain pop.
+   */
+  private emitSpark(ep: EmitPoint, boost: number): void {
     const spark = this.freeSpark();
     if (!spark) return;
 
     spark.alive = true;
     spark.age = 0;
-    spark.maxAge = SPARK_LIFETIME * (0.4 + Math.random() * 0.6) * (0.85 + this.heat * 0.5);
+    spark.maxAge = SPARK_LIFETIME * (0.35 + Math.random() * 0.65) * (0.85 + this.heat * 0.5);
 
-    // Position at the emit point with slight random scatter
     spark.position.copy(ep.position);
-    spark.position.x += (Math.random() - 0.5) * 0.3;
-    spark.position.z += (Math.random() - 0.5) * 0.3;
+    spark.position.addScaledVector(ep.forward, (Math.random() - 0.5) * 0.3);
+    spark.floor = ep.position.y - FLOOR_BELOW_RAIL;
 
-    // Velocity: fan outward laterally
-    const speed = 3 + Math.random() * 6;
-    const sideDir = Math.random() > 0.5 ? 1 : -1;
-    const lateralSpeed = speed * (0.4 + Math.random() * 0.6);
-    const forwardSpeed = speed * (Math.random() - 0.3) * 0.4;
-    const upSpeed = speed * (0.1 + Math.random() * 0.4);
+    const speed = (4.5 + Math.random() * 8) * (boost > 1 ? 1.15 : 1);
+    const out = ep.side ? (Math.random() < 0.75 ? ep.side : -ep.side * 0.6) : (Math.random() < 0.5 ? -1 : 1);
+    const lateral = speed * (0.35 + Math.random() * 0.65) * out;
+    const back = -speed * (0.15 + Math.random() * 0.6);
+    const up = speed * (boost > 1 ? 0.5 + Math.random() * 0.6 : 0.05 + Math.random() * 0.35);
 
-    spark.velocity.set(0, 0, 0);
-    spark.velocity.addScaledVector(ep.right, sideDir * lateralSpeed);
-    spark.velocity.addScaledVector(ep.forward, forwardSpeed);
-    spark.velocity.y = upSpeed;
+    spark.velocity.set(0, up, 0);
+    spark.velocity.addScaledVector(ep.right, lateral);
+    spark.velocity.addScaledVector(ep.forward, back);
   }
 
   dispose(): void {
     this.geometry.dispose();
     (this.streaks.material as THREE.Material).dispose();
+    (this.heads.material as THREE.Material).dispose();
   }
 }

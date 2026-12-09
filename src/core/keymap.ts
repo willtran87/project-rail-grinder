@@ -28,6 +28,9 @@ export const REBINDABLE: Rebindable[] = [
   { action: 't', label: 'Hold the revenue train' },
   { action: 'b', label: 'Damage scan overlay' },
   { action: 'i', label: 'Next stone grade (fitted at the next change)' },
+  // (every letter key is already taken, and R restarts the job, so "back up
+  // for another pass" lives on Backspace: think "go back")
+  { action: 'backspace', label: 'Back up to the section start for another pass' },
 ];
 
 /** Ready-made layouts */
@@ -43,6 +46,7 @@ export const KEYMAP_PRESETS: Record<string, { name: string; map: Record<string, 
 /** How a key's name is shown */
 export function keyLabel(k: string): string {
   if (k === ' ') return 'SPACE';
+  if (k === 'backspace') return '⌫'; // the Backspace key's symbol
   if (k.startsWith('arrow')) return { arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→' }[k] ?? k;
   return k.toUpperCase();
 }

@@ -13,18 +13,56 @@
  *   (X) spray water (X)      LB  hold the revenue train (T)   RB  change stones (Z)
  *   left stick  ←/→ left stone angle (Q/E),  ↑/↓ left pressure (D/A)
  *   right stick ←/→ right stone angle (U/O), ↑/↓ right pressure (L/J)
+ *   d-pad ↑  cruise to the next section     d-pad ↓  back up for another pass
+ *
+ * The sticks and triggers are ALSO read as smooth analog values (`analog`,
+ * below): a small push moves the stone slowly, a full push fast, and the
+ * triggers set the grinding speed smoothly. The grinding code uses those
+ * when they're non-zero and the key names only for the keyboard. (The key
+ * names still appear on a big push, so the tutorial sees you using them.)
  */
 
 import { buildLookup } from './keymap';
 import * as THREE from 'three';
+
+/** Stick / trigger travel ignored around the rest position (worn sticks never rest at exactly 0) */
+export const STICK_DEADZONE = 0.15;
+/** Response curve power: 2 = gentle near the centre for fine aiming, full speed at the edge */
+export const STICK_CURVE = 2;
+
+/**
+ * Turn a raw stick or trigger value (-1..1) into a control value (-1..1):
+ * nothing inside the deadzone, then a curve that starts at 0 just past it
+ * (no jump) and reaches ±1 at full travel.
+ */
+export function shapeAxis(raw: number, deadzone = STICK_DEADZONE, curve = STICK_CURVE): number {
+  const mag = Math.abs(raw);
+  if (mag <= deadzone) return 0;
+  const t = Math.min(1, (mag - deadzone) / (1 - deadzone));
+  return Math.sign(raw) * Math.pow(t, curve);
+}
+
+/** Smooth controller values for this frame, already shaped by shapeAxis (0 with no pad) */
+export interface AnalogInput {
+  /** Left stick: + = right (left stone angle +) */
+  leftX: number;
+  /** Left stick: + = up (left pressure +) */
+  leftY: number;
+  /** Right stick: + = right */
+  rightX: number;
+  /** Right stick: + = up (right pressure +) */
+  rightY: number;
+  /** Right trigger minus left trigger: + = faster / forward, − = slower / back */
+  throttle: number;
+}
 
 export class InputManager {
   /** Currently held keys (lowercase) */
   private keysDown: Set<string> = new Set();
   /** Keys the gamepad is "holding" this frame (see pollGamepad) */
   private padKeys: Set<string> = new Set();
-  /** Which device was used last (for showing the right button names) */
-  lastDevice: 'keyboard' | 'gamepad' = 'keyboard';
+  /** Which device was used last (for showing the right button names; see ui/keyGlyphs.ts) */
+  lastDevice: 'keyboard' | 'gamepad' | 'touch' = 'keyboard';
   private pad: Gamepad | null = null;
   /** Keys pressed this frame (for one-shot actions) */
   private keysPressed: Set<string> = new Set();
@@ -32,6 +70,8 @@ export class InputManager {
   private touchKeys: Set<string> = new Set();
   /** Rebound keys: physical → action ('' = ignored). See core/keymap.ts */
   private lookup: Record<string, string> = {};
+  /** Smooth stick / trigger values this frame (see AnalogInput, shapeAxis) */
+  analog: AnalogInput = { leftX: 0, leftY: 0, rightX: 0, rightY: 0, throttle: 0 };
 
   /** Use a new keymap (action → physical key) */
   setKeymap(keymap: Record<string, string>): void {
@@ -46,6 +86,7 @@ export class InputManager {
 
   /** Press / release a virtual key from the touch controls */
   setTouchKey(key: string, down: boolean): void {
+    this.lastDevice = 'touch';
     if (down && !this.touchKeys.has(key)) this.keysPressed.add(key);
     if (down) this.touchKeys.add(key); else this.touchKeys.delete(key);
   }
@@ -175,6 +216,17 @@ export class InputManager {
       if (ax(1) < -DEAD) next.add('d'); else if (ax(1) > DEAD) next.add('a');
       if (ax(2) < -DEAD) next.add('u'); else if (ax(2) > DEAD) next.add('o');
       if (ax(3) < -DEAD) next.add('l'); else if (ax(3) > DEAD) next.add('j');
+      if (btn(12)) next.add('cruise');     // d-pad up: cruise to the next section
+      if (btn(13)) next.add('backspace');  // d-pad down: back up for another pass
+      // Smooth values (screen "up" is a negative axis value, so flip Y)
+      const trig = (i: number) => (p.buttons[i] ? p.buttons[i].value : 0);
+      this.analog = {
+        leftX: shapeAxis(ax(0)), leftY: -shapeAxis(ax(1)),
+        rightX: shapeAxis(ax(2)), rightY: -shapeAxis(ax(3)),
+        throttle: shapeAxis(trig(7), 0.05) - shapeAxis(trig(6), 0.05),
+      };
+    } else {
+      this.analog = { leftX: 0, leftY: 0, rightX: 0, rightY: 0, throttle: 0 };
     }
     for (const k of next) {
       if (!this.padKeys.has(k) && !this.keysDown.has(k)) this.keysPressed.add(k);

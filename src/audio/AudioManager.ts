@@ -8,16 +8,61 @@
  * - Diesel rumble (low-frequency oscillator)
  * - Wind ambient (filtered noise)
  * - Route ambience: birds, crickets, surf, traffic, crossing bell (see Ambience.ts)
+ * - UI sounds and the block chime (see UiSounds.ts), the ending theme (EndingTheme.ts)
+ *
+ * ─── How the sound is wired (the "mix") ──────────────────────────────────────
+ *
+ *   grind tone ┐
+ *   grind grit ├─► grindSoft ─► grindLevel ─┐       (low-pass closes with pressure,
+ *   grind sing ┘   (low-pass)    (×1.3)     │        so hard grinding never gets harsh)
+ *                                           ▼
+ *   diesel, wind, clicks, alarms, horn ─► sfxBus ──────────────────────┐
+ *   fanfares, thunder, block chime…     (effects volume)  │            │
+ *                                                         ▼            │
+ *                                    reverbSend ─► convolver ─► reverbReturn
+ *                                    (tunnel reverb: only connected     │
+ *                                     while inside a tunnel/cutting)    │
+ *                                                                       ▼
+ *   Music (pad, pulse, arp, flow) ─► musicBus ─┐                     mixBus
+ *   ending theme ──────────────────►───────────┤                        ▲
+ *                                              ├─► bgDuck ─► bgFocus ───┤
+ *   Ambience (wind, birds, rain) ─► ambBus ────┘   (dips    (dips while │
+ *                                (muffled in tunnels) for    grinding)  │
+ *                                                  horn/alarm/radio)    │
+ *   UI sounds (hover, click…) ─► uiBus (effects volume, no duck/reverb) ┘
+ *
+ *   mixBus ─► glue compressor ─► trim ─► outGain ─► limiter ─► trim ─► speakers
+ *             (gentle 2:1, evens       (master volume  (catches any peak
+ *              out the loud bits)        & mute)         so it never clips)
+ *
+ * The "trim" gains cancel the boost ("make-up gain") browsers add after a
+ * compressor, so quiet sounds stay exactly as loud as before (see mixMath.ts).
+ * ─────────────────────────────────────────────────────────────────────────────
  */
 
 import { Ambience } from './Ambience';
 import { Music } from './Music';
 import { glide, forgetGlide } from './glide';
+import { UiSounds } from './UiSounds';
+import { EndingTheme, ENDING_THEME_SECONDS } from './EndingTheme';
+import { compressorTrim, makeTunnelImpulse } from './mixMath';
+import { setActiveAudio, type UiSoundName, type UiSoundTarget } from './uiSound';
 import type { Region } from '../types/rail';
 
-export class AudioManager {
+// Mix settings (see the diagram above)
+/** How loud the grinding is relative to the other effects: it's the star */
+const GRIND_LEVEL = 1.3;
+/** Music + ambience level while grinding (so the grind is the focus) */
+const GRIND_FOCUS_BG = 0.7;
+/** Glue compressor: gentle, only evens out stacked loud sounds */
+const GLUE = { threshold: -18, knee: 6, ratio: 2, attack: 0.02, release: 0.3 };
+/** Limiter: a hard ceiling just under full scale, so nothing ever clips */
+const LIMIT = { threshold: -3, knee: 0, ratio: 20, attack: 0.002, release: 0.1 };
+
+export class AudioManager implements UiSoundTarget {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
+  /** The effects bus: grinding, engine, alarms… (effects volume) */
+  private sfxBus: GainNode | null = null;
   /** Sound captions: called with a short description when an important sound plays */
   onCue: ((text: string) => void) | null = null;
   /** The adaptive score (see Music.ts); null until the audio starts */
@@ -25,8 +70,40 @@ export class AudioManager {
   private musicVolume = 0.6;
   /** 0..1 how high the combo is: the grinding sound sings a little higher */
   comboLift = 0;
-  /** Tunnel echo: a short feedback delay on the effects bus (built on first use) */
-  private echoWet: GainNode | null = null;
+
+  // ---- Mix buses (see the diagram at the top) ----
+  /** Everything meets here before the compressor */
+  private mixBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  /** Ambience goes through this (muffled a bit inside tunnels) */
+  private ambBus: GainNode | null = null;
+  /** Music + ambience dip here when the horn, an alarm or the radio plays */
+  private bgDuck: GainNode | null = null;
+  /** Music + ambience dip here while grinding */
+  private bgFocus: GainNode | null = null;
+  /** Until when (audio clock) the current duck holds, and how deep it is */
+  private duckUntil = 0;
+  private duckDepth = 1;
+  /** UI sounds bus (menus): not ducked, no tunnel reverb */
+  private uiBus: GainNode | null = null;
+  private ui: UiSounds | null = null;
+  /** Grinding goes through a low-pass that softens it at high pressure */
+  private grindSoft: BiquadFilterNode | null = null;
+  private grindLevel: GainNode | null = null;
+  /** Tunnel reverb (built on the first tunnel) */
+  private reverbSend: GainNode | null = null;
+  private reverbReturn: GainNode | null = null;
+  private reverbConnected = false;
+  /** Audio-clock time the echo amount was last above zero */
+  private echoLastOn = 0;
+  /** Flow layer wanted (remembered if flowOn() comes before the music exists) */
+  private flowWanted = false;
+  private ending: EndingTheme | null = null;
+
+  constructor() {
+    // Let plain DOM code play UI sounds through us: uiSound('click')
+    setActiveAudio(this);
+  }
 
   // Sound channels
   private grindNode: OscillatorNode | null = null;
@@ -48,34 +125,63 @@ export class AudioManager {
   private ambience: Ambience | null = null;
   private region: Region = 'prairie';
 
-  /** Which route's background sounds to play (safe to call before init) */
   /**
-   * Inside a tunnel, everything echoes off the walls.
-   * @param amount - 0 (open air) .. 1 (deep in the bore)
+   * Tunnel / cutting reverb: the effects ring off the walls, and the outside
+   * world (birds, wind) gets muffled. Call every frame (cheap: it only sends
+   * changes, and the reverb is unplugged entirely when you're in open air).
+   * @param amount - 0 (open air) .. 1 (deep in a tunnel). A rock cutting
+   *   could use ~0.3 for a lighter echo.
    */
   setEcho(amount: number): void {
-    if (!this.ctx || !this.masterGain || !this.outGain) return;
-    if (!this.echoWet) {
-      if (amount < 0.01) return;
-      const delay = this.ctx.createDelay(1);
-      delay.delayTime.value = 0.16;
-      const feedback = this.ctx.createGain();
-      feedback.gain.value = 0.38;
-      const tone = this.ctx.createBiquadFilter();
-      tone.type = 'lowpass';
-      tone.frequency.value = 2400;
-      this.echoWet = this.ctx.createGain();
-      this.echoWet.gain.value = 0;
-      this.masterGain.connect(delay);
-      delay.connect(tone);
-      tone.connect(feedback);
-      feedback.connect(delay);
-      tone.connect(this.echoWet);
-      this.echoWet.connect(this.outGain);
+    if (!this.ctx || !this.sfxBus || !this.mixBus || !this.ambBus) return;
+    const now = this.ctx.currentTime;
+    const a = Math.max(0, Math.min(1, amount));
+    if (a >= 0.01) this.echoLastOn = now;
+    if (!this.reverbSend) {
+      if (a < 0.01) return;
+      this.buildReverb();
     }
-    this.echoWet.gain.setTargetAtTime(amount * 0.55, this.ctx.currentTime, 0.15);
+    // Plug in while there's echo; unplug ~2 s after leaving (the tail has
+    // died by then) so the convolver costs nothing out in the open
+    if (a >= 0.01 && !this.reverbConnected) {
+      this.sfxBus.connect(this.reverbSend!);
+      this.reverbConnected = true;
+    } else if (a < 0.01 && this.reverbConnected && now - this.echoLastOn > 2) {
+      this.sfxBus.disconnect(this.reverbSend!);
+      this.reverbConnected = false;
+    }
+    glide(this.reverbReturn!.gain, a * 0.45, now, 0.2);
+    glide(this.ambBus.gain, 1 - a * 0.6, now, 0.25);
   }
 
+  /** Build the tunnel reverb: send → filters → convolver → return */
+  private buildReverb(): void {
+    if (!this.ctx || !this.mixBus) return;
+    const ctx = this.ctx;
+    this.reverbSend = ctx.createGain();
+    this.reverbSend.gain.value = 1;
+    // Don't feed the reverb the deep rumble or the hiss: it gets muddy/hissy
+    const lowCut = ctx.createBiquadFilter();
+    lowCut.type = 'highpass';
+    lowCut.frequency.value = 120;
+    const highCut = ctx.createBiquadFilter();
+    highCut.type = 'lowpass';
+    highCut.frequency.value = 3800;
+    // The tunnel's "echo fingerprint": 1.6 s of fading, darkening noise
+    // with a few slaps off the walls at the start (see mixMath.ts)
+    const convolver = ctx.createConvolver();
+    const [left, right] = makeTunnelImpulse(ctx.sampleRate, 1.6);
+    const ir = ctx.createBuffer(2, left.length, ctx.sampleRate);
+    ir.copyToChannel(left, 0);
+    ir.copyToChannel(right, 1);
+    convolver.buffer = ir; // (normalize is on: the browser evens out its loudness)
+    this.reverbReturn = ctx.createGain();
+    this.reverbReturn.gain.value = 0;
+    this.reverbSend.connect(lowCut).connect(highCut).connect(convolver).connect(this.reverbReturn);
+    this.reverbReturn.connect(this.mixBus);
+  }
+
+  /** Which route's background sounds to play (safe to call before init) */
   setRegion(region: Region): void {
     this.region = region;
     this.ambience?.setRegion(region);
@@ -104,12 +210,7 @@ export class AudioManager {
 
     try {
       this.ctx = context ?? new AudioContext();
-      this.masterGain = this.ctx.createGain();
-      // Effects bus (masterGain, everything but ambience) → master output.
-      // The route ambience has its own level and joins at the output.
-      this.outGain = this.ctx.createGain();
-      this.outGain.connect(this.ctx.destination);
-      this.masterGain.connect(this.outGain);
+      this.buildMix(this.ctx);
       this.applyVolumes();
 
       // One noise buffer shared by wind, grinding grit and the route ambience
@@ -120,15 +221,57 @@ export class AudioManager {
       this.setupClickVoice();
       // The grinding sound is built now, silent, rather than on the first grind
       this.ensureGrindNodes();
-      this.ambience = new Ambience(this.ctx, this.outGain, this.noise);
+      this.ambience = new Ambience(this.ctx, this.ambBus!, this.noise);
       this.applyVolumes();
       this.ambience.setRegion(this.region);
-      this.music = new Music(this.ctx, this.outGain, this.noise);
+      this.music = new Music(this.ctx, this.musicBus!, this.noise);
       this.music.setVolume(this.musicVolume);
+      this.music.setFlow(this.flowWanted);
+      this.ui = new UiSounds(this.ctx, this.uiBus!, this.sfxBus!, this.noise);
       this.initialized = true;
     } catch {
       // Web Audio not supported
     }
+  }
+
+  /** Build the buses, compressor and limiter (see the diagram at the top) */
+  private buildMix(ctx: AudioContext): void {
+    // The end of the chain first: mix → glue → trim → master → limiter → trim → speakers
+    this.mixBus = ctx.createGain();
+    const glue = ctx.createDynamicsCompressor();
+    glue.threshold.value = GLUE.threshold;
+    glue.knee.value = GLUE.knee;
+    glue.ratio.value = GLUE.ratio;
+    glue.attack.value = GLUE.attack;
+    glue.release.value = GLUE.release;
+    const glueTrim = ctx.createGain();
+    glueTrim.gain.value = compressorTrim(GLUE.threshold, GLUE.knee, GLUE.ratio); // ≈ 0.6
+    this.outGain = ctx.createGain(); // master volume and mute
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = LIMIT.threshold;
+    limiter.knee.value = LIMIT.knee;
+    limiter.ratio.value = LIMIT.ratio;
+    limiter.attack.value = LIMIT.attack;
+    limiter.release.value = LIMIT.release;
+    const limitTrim = ctx.createGain();
+    limitTrim.gain.value = compressorTrim(LIMIT.threshold, LIMIT.knee, LIMIT.ratio); // ≈ 0.82
+    this.mixBus.connect(glue).connect(glueTrim).connect(this.outGain)
+      .connect(limiter).connect(limitTrim).connect(ctx.destination);
+
+    // Effects
+    this.sfxBus = ctx.createGain();
+    this.sfxBus.connect(this.mixBus);
+    // Background (music + ambience) → duck → focus → mix
+    this.bgDuck = ctx.createGain();
+    this.bgFocus = ctx.createGain();
+    this.bgDuck.connect(this.bgFocus).connect(this.mixBus);
+    this.musicBus = ctx.createGain();
+    this.musicBus.connect(this.bgDuck);
+    this.ambBus = ctx.createGain();
+    this.ambBus.connect(this.bgDuck);
+    // UI
+    this.uiBus = ctx.createGain();
+    this.uiBus.connect(this.mixBus);
   }
 
   get muted(): boolean { return this._muted; }
@@ -148,9 +291,10 @@ export class AudioManager {
   private outGain: GainNode | null = null;
 
   private applyVolumes(): void {
-    if (!this.outGain || !this.masterGain) return;
+    if (!this.outGain || !this.sfxBus) return;
     this.outGain.gain.value = this._muted ? 0 : this.volumes.master;
-    this.masterGain.gain.value = 0.375 * this.volumes.effects; // 0.3 at the old default (0.8 master)
+    this.sfxBus.gain.value = 0.375 * this.volumes.effects; // 0.3 at the old default (0.8 master)
+    if (this.uiBus) this.uiBus.gain.value = 0.375 * this.volumes.effects; // UI sounds follow "effects"
     this.ambience?.setLevel(0.375 * this.volumes.ambience); // 0.3 overall at the defaults, as before
   }
 
@@ -169,36 +313,62 @@ export class AudioManager {
    * @param overgrinding true if a stone is cutting below the target line
    */
   startGrinding(grindIntensity: number, onDefect: number = 0, overgrinding: boolean = false): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
     this.ensureGrindNodes();
     this.grindingSilent = false;
 
     const now = this.ctx.currentTime;
+    // ROUGH → SMOOTH (#42): accuracyLift is 0 on rusty, humped rail and 1 as
+    // the section nears its target. The difference should be obvious by ear:
+    //   rough  - harsh: louder grit, a deep 17 Hz shudder, a lower, buzzier tone
+    //   smooth - clean: the grit fades, the shudder stops, the steel "sings"
+    const rough = 1 - this.accuracyLift;
+    const smooth = this.accuracyLift * this.accuracyLift; // comes in near the end
     // (glide: smooth, and only sent when the value moves — see glide.ts)
-    // Base metallic tone: pitch climbs when you're on a defect, drops when over-grinding
-    const basePitch = overgrinding ? 85 + Math.random() * 25 : 110 + onDefect * 140 + grindIntensity * 30;
+    // Base metallic tone: pitch climbs when you're on a defect (and as the rail
+    // comes good), drops when over-grinding
+    const basePitch = overgrinding ? 85 + Math.random() * 25 : 100 + onDefect * 140 + grindIntensity * 30 + smooth * 40;
     glide(this.grindNode!.frequency, basePitch, now);
-    glide(this.grindGain!.gain, grindIntensity * (overgrinding ? 0.2 : 0.1 + onDefect * 0.08), now);
+    glide(this.grindGain!.gain, grindIntensity * (overgrinding ? 0.2 : (0.1 + onDefect * 0.08) * (0.75 + rough * 0.45)), now);
 
-    // Grit: loud and wide when over-grinding, quieter on good rail
-    glide(this.grindNoiseFilter!.frequency, overgrinding ? 900 : 3000 - onDefect * 800, now);
-    glide(this.grindNoiseGain!.gain, grindIntensity * (overgrinding ? 0.2 : 0.05 + onDefect * 0.05), now);
+    // Grit: loud and wide when over-grinding or on rough rail, quiet on good rail
+    glide(this.grindNoiseFilter!.frequency, overgrinding ? 900 : 3000 - onDefect * 800 - rough * 700, now);
+    glide(this.grindNoiseGain!.gain, grindIntensity * (overgrinding ? 0.2 : (0.05 + onDefect * 0.05) * (0.45 + rough * 1.1)), now);
 
-    // Sweet-spot sing: only when actually taking metal off a defect
-    const sing = overgrinding ? 0 : onDefect;
+    // Sweet-spot sing: when taking metal off a defect, and more and more as
+    // the profile comes good (a clean cut ringing in the steel)
+    const sing = overgrinding ? 0 : Math.min(1, onDefect + smooth * 0.6);
     // ...and the closer the section is to perfect, the higher it sings
     glide(this.singNode!.frequency, 620 + sing * 260 + this.accuracyLift * 220 + this.comboLift * 160, now);
-    glide(this.singGain!.gain, sing * grindIntensity * 0.07, now);
-    // Rough rail shudders; a finished profile runs smooth
-    const rough = 1 - this.accuracyLift;
-    if (this.chatterDepth) glide(this.chatterDepth.gain, grindIntensity * 0.06 * rough, now);
+    glide(this.singGain!.gain, sing * grindIntensity * (0.07 + smooth * 0.03), now);
+    // Rough rail shudders hard; a finished profile runs smooth
+    if (this.chatterDepth) glide(this.chatterDepth.gain, grindIntensity * 0.11 * rough * rough, now);
+
+    // Mix: soften the top end as the pressure rises (7 kHz light → 3.2 kHz
+    // full), so heavy grinding sounds weighty rather than harsh, and a bit
+    // more again on smooth rail (rounder, calmer)…
+    const p = Math.max(0, Math.min(1, grindIntensity));
+    glide(this.grindSoft!.frequency, 7000 - p * 3800 - smooth * 900, now, 0.08);
+    // …and dip the music and ambience so the grind is the focus
+    if (this.bgFocus) glide(this.bgFocus.gain, p > 0.02 ? GRIND_FOCUS_BG : 1, now, 0.25);
   }
 
   /** Build the grinding sound graph the first time it's needed */
   private ensureGrindNodes(): void {
-    if (this.grindNode || !this.ctx || !this.masterGain) return;
+    if (this.grindNode || !this.ctx || !this.sfxBus) return;
 
     {
+      // All three grinding layers meet in a soft low-pass (it closes as the
+      // pressure rises, see startGrinding) and then a level boost: the grind
+      // is the sound you're listening to, so it sits on top of the mix
+      this.grindSoft = this.ctx.createBiquadFilter();
+      this.grindSoft.type = 'lowpass';
+      this.grindSoft.frequency.value = 7000;
+      this.grindSoft.Q.value = 0.5; // no resonant peak: just rounds off the top
+      this.grindLevel = this.ctx.createGain();
+      this.grindLevel.gain.value = GRIND_LEVEL;
+      this.grindSoft.connect(this.grindLevel).connect(this.sfxBus);
+
       // Grinding tone (sawtooth oscillator + noise for texture)
       this.grindNode = this.ctx.createOscillator();
       this.grindNode.type = 'sawtooth';
@@ -215,7 +385,7 @@ export class AudioManager {
 
       this.grindNode.connect(filter);
       filter.connect(this.grindGain);
-      this.grindGain.connect(this.masterGain);
+      this.grindGain.connect(this.grindSoft);
       this.grindNode.start();
       // Chatter: a fast wobble on the grind volume, deeper on rough rail
       const chatter = this.ctx.createOscillator();
@@ -239,7 +409,7 @@ export class AudioManager {
       this.noiseSource.loop = true;
       this.noiseSource.connect(noiseFilter);
       noiseFilter.connect(this.grindNoiseGain);
-      this.grindNoiseGain.connect(this.masterGain);
+      this.grindNoiseGain.connect(this.grindSoft);
       this.noiseSource.start();
       this.grindNoiseFilter = noiseFilter;
 
@@ -262,7 +432,7 @@ export class AudioManager {
       this.singGain.gain.value = 0;
       this.singNode.connect(ring);
       ring.connect(this.singGain);
-      this.singGain.connect(this.masterGain);
+      this.singGain.connect(this.grindSoft);
       this.singNode.start();
       vibrato.start();
     }
@@ -275,7 +445,7 @@ export class AudioManager {
 
   /** The stones hit the rail: a heavy clunk and a short scrape */
   playStoneDrop(): void {
-    if (!this.ctx || !this.masterGain || !this.noise) return;
+    if (!this.ctx || !this.sfxBus || !this.noise) return;
     const t = this.ctx.currentTime;
     this.note(70, t, 0.25, 0.22, 'sine');
     this.note(140, t, 0.12, 0.08, 'square');
@@ -288,7 +458,7 @@ export class AudioManager {
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.25, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
-    src.connect(band).connect(gain).connect(this.masterGain);
+    src.connect(band).connect(gain).connect(this.sfxBus);
     src.start(t, Math.random());
     src.stop(t + 0.32);
   }
@@ -308,12 +478,19 @@ export class AudioManager {
       g.gain.setTargetAtTime(0, now, 0.05); // ~0.15 s fade, as before
       forgetGlide(g.gain); // so the next startGrinding() fades back in
     }
+    // Music and ambience come back up
+    if (this.bgFocus) {
+      this.bgFocus.gain.cancelScheduledValues(now);
+      this.bgFocus.gain.setTargetAtTime(1, now, 0.5);
+      forgetGlide(this.bgFocus.gain);
+    }
   }
 
   /** Play a completion ding (synthesized bell) */
   playDing(): void {
     this.onCue?.('[radio chime]');
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
+    this.duck(0.8, 0.7);
 
     const now = this.ctx.currentTime;
 
@@ -328,7 +505,7 @@ export class AudioManager {
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
 
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(this.sfxBus);
       osc.start(now);
       osc.stop(now + 0.8);
     }
@@ -336,7 +513,7 @@ export class AudioManager {
 
   /** Play a short positive jingle for completing a segment */
   playSegmentComplete(): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
 
     const now = this.ctx.currentTime;
     const notes = [523, 659, 784]; // C5, E5, G5 - major chord arpeggio
@@ -353,7 +530,7 @@ export class AudioManager {
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.4);
 
       osc.connect(gain);
-      gain.connect(this.masterGain!);
+      gain.connect(this.sfxBus!);
       osc.start(start);
       osc.stop(start + 0.4);
     });
@@ -369,7 +546,7 @@ export class AudioManager {
   /** A crowd cheering (filtered noise swells with a few whoops) */
   playCheer(): void {
     this.onCue?.('[crowd cheering]');
-    if (!this.ctx || !this.masterGain || !this.noise) return;
+    if (!this.ctx || !this.sfxBus || !this.noise) return;
     const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noise;
@@ -380,7 +557,7 @@ export class AudioManager {
     g.gain.linearRampToValueAtTime(0.22, t + 0.4);
     g.gain.linearRampToValueAtTime(0.16, t + 1.6);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 3.2);
-    src.connect(f); f.connect(g); g.connect(this.masterGain);
+    src.connect(f); f.connect(g); g.connect(this.sfxBus);
     src.start(t, 0, 3.3);
     for (let i = 0; i < 4; i++) {
       const s = t + 0.3 + i * 0.45 + Math.random() * 0.2;
@@ -393,20 +570,21 @@ export class AudioManager {
       og.gain.setValueAtTime(0, s);
       og.gain.linearRampToValueAtTime(0.05, s + 0.05);
       og.gain.exponentialRampToValueAtTime(0.0001, s + 0.35);
-      o.connect(og); og.connect(this.masterGain);
+      o.connect(og); og.connect(this.sfxBus);
       o.start(s); o.stop(s + 0.4);
     }
   }
 
   playTrainHorn(): void {
     this.onCue?.('[horn]');
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
+    this.duck(2.0, 0.5); // both blasts
     const now = this.ctx.currentTime;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = 1400;
-    filter.connect(this.masterGain);
+    filter.connect(this.sfxBus);
 
     // Two blasts: long, short
     const blasts = [{ start: 0, length: 1.1 }, { start: 1.35, length: 0.6 }];
@@ -436,7 +614,7 @@ export class AudioManager {
 
   /** One short synthesized note (a few nodes that stop themselves) */
   private note(freq: number, start: number, dur: number, vol: number, type: OscillatorType = 'sine'): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
     const osc = this.ctx.createOscillator();
     osc.type = type;
     osc.frequency.value = freq;
@@ -444,7 +622,7 @@ export class AudioManager {
     gain.gain.setValueAtTime(0, start);
     gain.gain.linearRampToValueAtTime(vol, start + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
-    osc.connect(gain).connect(this.masterGain);
+    osc.connect(gain).connect(this.sfxBus);
     osc.start(start);
     osc.stop(start + dur + 0.02);
   }
@@ -460,7 +638,7 @@ export class AudioManager {
   /** Harsh metal screech: a stone cut below the target line */
   playScreech(): void {
     this.onCue?.('[stones screech]');
-    if (!this.ctx || !this.masterGain || !this.noise) return;
+    if (!this.ctx || !this.sfxBus || !this.noise) return;
     const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noise;
@@ -473,7 +651,7 @@ export class AudioManager {
     gain.gain.setValueAtTime(0, t);
     gain.gain.linearRampToValueAtTime(0.35, t + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
-    src.connect(band).connect(gain).connect(this.masterGain);
+    src.connect(band).connect(gain).connect(this.sfxBus);
     src.start(t, Math.random() * 2);
     src.stop(t + 0.45);
   }
@@ -485,7 +663,7 @@ export class AudioManager {
    */
   playThunder(delay: number, loud: number): void {
     this.onCue?.('[thunder]');
-    if (!this.ctx || !this.masterGain || !this.noise) return;
+    if (!this.ctx || !this.sfxBus || !this.noise) return;
     const t = this.ctx.currentTime + delay;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noise;
@@ -498,7 +676,7 @@ export class AudioManager {
     gain.gain.setValueAtTime(0, t);
     gain.gain.linearRampToValueAtTime(0.25 + loud * 0.45, t + 0.08 + (1 - loud) * 0.4);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 3.5);
-    src.connect(low).connect(gain).connect(this.masterGain);
+    src.connect(low).connect(gain).connect(this.sfxBus);
     src.start(t, Math.random() * 2);
     src.stop(t + 3.6);
   }
@@ -538,7 +716,8 @@ export class AudioManager {
   /** Play harsh buzzer for over-grinding */
   playOvergrindAlarm(): void {
     this.onCue?.('[alarm]');
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
+    this.duck(0.5, 0.6);
     const now = this.ctx.currentTime;
 
     for (let pulse = 0; pulse < 2; pulse++) {
@@ -551,7 +730,7 @@ export class AudioManager {
       gain.gain.linearRampToValueAtTime(0.12, t + 0.01);
       gain.gain.linearRampToValueAtTime(0, t + 0.1);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(this.sfxBus);
       osc.start(t);
       osc.stop(t + 0.12);
     }
@@ -581,13 +760,13 @@ export class AudioManager {
   private clickGain: GainNode | null = null;
 
   private setupClickVoice(): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
     this.clickOsc = this.ctx.createOscillator();
     this.clickFilter = this.ctx.createBiquadFilter();
     this.clickFilter.type = 'lowpass';
     this.clickGain = this.ctx.createGain();
     this.clickGain.gain.value = 0;
-    this.clickOsc.connect(this.clickFilter).connect(this.clickGain).connect(this.masterGain);
+    this.clickOsc.connect(this.clickFilter).connect(this.clickGain).connect(this.sfxBus);
     this.clickOsc.start();
   }
 
@@ -622,7 +801,7 @@ export class AudioManager {
   }
 
   private setupDiesel(): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
 
     this.dieselNode = this.ctx.createOscillator();
     this.dieselNode.type = 'sawtooth';
@@ -637,12 +816,12 @@ export class AudioManager {
 
     this.dieselNode.connect(filter);
     filter.connect(this.dieselGain);
-    this.dieselGain.connect(this.masterGain);
+    this.dieselGain.connect(this.sfxBus);
     this.dieselNode.start();
   }
 
   private setupWind(): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.sfxBus) return;
 
     this.windSource = this.ctx.createBufferSource();
     this.windSource.buffer = this.noise ?? this.createNoiseBuffer(3);
@@ -658,7 +837,7 @@ export class AudioManager {
 
     this.windSource.connect(filter);
     filter.connect(this.windGain);
-    this.windGain.connect(this.masterGain);
+    this.windGain.connect(this.sfxBus);
     this.windSource.start();
   }
 
@@ -673,7 +852,116 @@ export class AudioManager {
     return buffer;
   }
 
+  // ---- Ducking: music and ambience politely step aside ----
+
+  /**
+   * Dip the music and ambience for a while so an important sound (horn,
+   * alarm, radio message) is clearly heard, then bring them back smoothly.
+   * Overlapping calls combine: the deepest dip and the latest end win.
+   * The horn, the over-grind alarm and the radio chime already call this.
+   * @param seconds - how long to stay dipped
+   * @param depth - level while dipped: 1 = no change, 0.5 = half, 0 = silent
+   */
+  duck(seconds: number, depth = 0.5): void {
+    if (!this.ctx || !this.bgDuck) return;
+    const now = this.ctx.currentTime;
+    const g = this.bgDuck.gain;
+    // Still inside an earlier duck? Keep whichever is deeper
+    const level = now < this.duckUntil ? Math.min(this.duckDepth, depth) : depth;
+    this.duckDepth = level;
+    this.duckUntil = Math.max(this.duckUntil, now + seconds);
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(level, now, 0.06);              // down in ~0.2 s
+    g.setTargetAtTime(1, this.duckUntil, 0.45);       // back up over ~1.5 s
+  }
+
+  /**
+   * A radio message is coming in: a soft two-note "squelch" blip, and the
+   * music and ambience dip while it is on screen.
+   * @param seconds - how long the message shows (the dip lasts that long)
+   */
+  playRadio(seconds = 3): void {
+    this.onCue?.('[radio]');
+    if (!this.ctx || !this.sfxBus) return;
+    this.duck(seconds, 0.65);
+    const t = this.ctx.currentTime;
+    this.note(1175, t, 0.06, 0.035, 'square');       // D6 "click-in"
+    this.note(1568, t + 0.07, 0.09, 0.03, 'sine');   // G6
+  }
+
+  // ---- UI sound family (see UiSounds.ts). All safe to call any time: ----
+  // ---- they do nothing until the sound has been unlocked by a click. ----
+
+  /** True if sounds can play right now (scheduling while paused would make them pile up) */
+  private get live(): boolean {
+    return !!this.ctx && this.ctx.state === 'running' && !!this.ui;
+  }
+
+  /** Play a UI sound by name (what uiSound() in uiSound.ts calls) */
+  playUi(name: UiSoundName, arg?: number): void {
+    if (this.live) this.ui!.play(name, arg);
+  }
+  /** Mouse/focus moves onto a button or list item (rate-limited, so sweeping is fine) */
+  uiHover(): void { this.playUi('hover'); }
+  /** A button is pressed */
+  uiClick(): void { this.playUi('click'); }
+  /** Switching tabs / pages in a menu */
+  uiTab(): void { this.playUi('tab'); }
+  /** Something bought or unlocked in the shop */
+  uiPurchase(): void { this.playUi('purchase'); }
+  /** A star appears on the results screen. @param index - 0, 1, 2 (later stars ring higher) */
+  uiStar(index = 0): void { this.playUi('star', index); }
+  /** The player's rank / level went up */
+  uiRankUp(): void { this.playUi('rankUp'); }
+  /** Not allowed: can't afford it, locked, invalid choice (soft, never a buzzer) */
+  uiError(): void { this.playUi('error'); }
+
+  /**
+   * A 5 m rail block reached its target: a soft bell. Pass how many blocks
+   * in a row so far (0 for the first); the pitch climbs a pentatonic scale
+   * with each step, topping out after 10. Reset your counter to 0 on a miss.
+   */
+  blockChime(step: number): void {
+    if (this.live) this.ui!.blockChime(step);
+  }
+
+  // ---- Music extras ----
+
+  /** "In the groove": fade in the flow layer of the music (call once when the flow state starts) */
+  flowOn(): void {
+    this.flowWanted = true;
+    this.music?.setFlow(true);
+  }
+
+  /** The groove was broken (or the run ended): the flow layer drops out quickly */
+  flowOff(): void {
+    this.flowWanted = false;
+    this.music?.setFlow(false);
+  }
+
+  /**
+   * Play the short warm ending / credits cue (~14 s, see EndingTheme.ts).
+   * Quiets the game music while it plays. Uses the music volume setting.
+   * Calling it again restarts it.
+   * @returns how long the cue lasts in seconds (0 if the sound isn't ready)
+   */
+  playEndingTheme(): number {
+    if (!this.live || !this.musicBus) return 0;
+    this.stopEndingTheme();
+    this.flowOff();
+    this.music?.setIntensity(0);
+    this.ending = new EndingTheme(this.ctx!, this.musicBus, this.musicVolume * 0.9);
+    return ENDING_THEME_SECONDS;
+  }
+
+  /** Fade out the ending cue (e.g. the player skipped the credits) */
+  stopEndingTheme(): void {
+    this.ending?.stop();
+    this.ending = null;
+  }
+
   dispose(): void {
+    setActiveAudio(null);
     this.grindNode?.stop();
     this.singNode?.stop();
     this.dieselNode?.stop();

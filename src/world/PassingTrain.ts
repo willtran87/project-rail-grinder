@@ -201,8 +201,9 @@ export class PassingTrain {
       return;
     }
 
-    // Slow down past the work crew, speed back up afterwards
-    const allowed = freightAllowedSpeed(
+    // Slow down past the work crew, speed back up afterwards (a celebration
+    // run doesn't: the line is fixed, so it's allowed full track speed)
+    const allowed = this.fullSpeed ? this.cruiseSpeed : freightAllowedSpeed(
       this.position + 9, this.position - 103, grinderDist - 80, grinderDist + 100, this.cruiseSpeed);
     this.speed = this.speed > allowed
       ? Math.max(allowed, this.speed - FREIGHT_BRAKE * 1.4 * dt)
@@ -240,7 +241,7 @@ export class PassingTrain {
     }
 
     if (!this.hornPlayed && this.position > grinderDist - 20) {
-      this.playHorn();
+      this.playHorn(this.fullSpeed);
       this.hornPlayed = true;
     }
 
@@ -251,12 +252,35 @@ export class PassingTrain {
       this.group.visible = false;
       this.timer = 0;
       this.nextEventIn = 60 + Math.random() * 60;
+      this.fullSpeed = false;
     }
+  }
+
+  /** This pass is a celebration run: full track speed, a friendly toot-toot */
+  private fullSpeed = false;
+
+  /**
+   * A section was just finished (#46): send a freight past at full track
+   * speed, with a toot-toot as it passes, so you see trains run fast on your
+   * work. Does nothing if a train is already passing.
+   * @param behind - how far behind the grinder it starts (m)
+   * @param speed - its speed (m/s): ~33 is about 75 mph
+   * @returns true if a train was sent
+   */
+  celebratePass(grinderDist: number, behind = 260, speed = 33): boolean {
+    if (this.active) return false;
+    this.startPass(grinderDist);
+    this.fullSpeed = true;
+    this.position = grinderDist - behind;
+    this.cruiseSpeed = speed;
+    this.speed = speed;
+    return true;
   }
 
   private startPass(grinderDist: number): void {
     this.active = true;
     this.group.visible = true;
+    this.fullSpeed = false;
     // Start far enough back to brake for the work zone before anyone sees it
     this.position = grinderDist - 450;
     this.cruiseSpeed = 20 + Math.random() * 15;
@@ -265,22 +289,31 @@ export class PassingTrain {
     this.hornPlayed = false;
   }
 
-  private playHorn(): void {
+  /**
+   * The horn as it passes the grinder: one long blast, or (celebration run)
+   * two short friendly toots and a longer one.
+   */
+  private playHorn(toots = false): void {
     if (!this.audioCtx) return;
     const ctx = this.audioCtx;
     const now = ctx.currentTime;
-    for (const freq of [220, 294]) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth'; osc.frequency.value = freq;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass'; filter.frequency.value = 600;
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0, now);
-      gain.gain.linearRampToValueAtTime(0.08, now + 0.1);
-      gain.gain.setValueAtTime(0.08, now + 1.0);
-      gain.gain.linearRampToValueAtTime(0, now + 1.5);
-      osc.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
-      osc.start(now); osc.stop(now + 1.5);
+    // [start, length] of each blast (s)
+    const blasts: [number, number][] = toots ? [[0, 0.28], [0.42, 0.28], [0.9, 1.1]] : [[0, 1.5]];
+    for (const [at, len] of blasts) {
+      for (const freq of [220, 294]) {
+        const t0 = now + at;
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth'; osc.frequency.value = freq;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass'; filter.frequency.value = 600;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0, t0);
+        gain.gain.linearRampToValueAtTime(0.08, t0 + 0.06);
+        gain.gain.setValueAtTime(0.08, t0 + Math.max(0.08, len - 0.3));
+        gain.gain.linearRampToValueAtTime(0, t0 + len);
+        osc.connect(filter); filter.connect(gain); gain.connect(ctx.destination);
+        osc.start(t0); osc.stop(t0 + len);
+      }
     }
   }
 

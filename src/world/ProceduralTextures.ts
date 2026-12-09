@@ -126,7 +126,13 @@ export function createRoughnessMap(width = 256, height = 256): THREE.CanvasTextu
   return tex;
 }
 
-/** Create a ground texture with grass/dirt variation */
+/**
+ * Create a ground texture with grass/dirt variation.
+ * Kept low in contrast on purpose: the big colour changes (ground tones,
+ * fields, bare earth, the access road) come from the terrain shader in
+ * world/Terrain.ts, blended softly in world space, so this tile must not
+ * show hard-edged blotches that repeat every 40 m.
+ */
 export function createGroundTexture(width = 512, height = 512): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -134,27 +140,30 @@ export function createGroundTexture(width = 512, height = 512): THREE.CanvasText
   const ctx = canvas.getContext('2d')!;
 
   // Base green
-  ctx.fillStyle = '#3a5a2a';
+  ctx.fillStyle = '#3c5c2c';
   ctx.fillRect(0, 0, width, height);
 
-  // Random grass variation
-  for (let i = 0; i < 5000; i++) {
+  // Fine grass speckle: small, close in value to the base
+  for (let i = 0; i < 9000; i++) {
     const x = Math.random() * width;
     const y = Math.random() * height;
-    const g = 0x30 + Math.floor(Math.random() * 0x40);
-    ctx.fillStyle = `rgb(${0x20 + Math.floor(Math.random() * 0x20)},${g},${0x15 + Math.floor(Math.random() * 0x15)})`;
-    ctx.fillRect(x, y, 2 + Math.random() * 4, 2 + Math.random() * 4);
+    const g = 0x3c + Math.floor(Math.random() * 0x3a);
+    ctx.fillStyle = `rgba(${0x26 + Math.floor(Math.random() * 0x20)},${g},${0x18 + Math.floor(Math.random() * 0x18)},0.8)`;
+    ctx.fillRect(x, y, 1 + Math.random() * 2, 1 + Math.random() * 3);
   }
 
-  // Dirt patches
-  for (let i = 0; i < 15; i++) {
+  // A few soft, faint earthy smudges (radial fades, no hard edges)
+  for (let i = 0; i < 10; i++) {
     const x = Math.random() * width;
     const y = Math.random() * height;
     const r = 20 + Math.random() * 40;
-    ctx.fillStyle = `rgba(90,70,50,${0.2 + Math.random() * 0.3})`;
-    ctx.beginPath();
-    ctx.ellipse(x, y, r, r * 0.7, Math.random() * Math.PI, 0, Math.PI * 2);
-    ctx.fill();
+    for (const [ox, oy] of [[0, 0], [width, 0], [-width, 0], [0, height], [0, -height]]) {
+      const grd = ctx.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      grd.addColorStop(0, 'rgba(96,82,56,0.22)');
+      grd.addColorStop(1, 'rgba(96,82,56,0)');
+      ctx.fillStyle = grd;
+      ctx.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);

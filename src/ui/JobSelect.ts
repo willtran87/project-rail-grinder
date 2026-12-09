@@ -3,6 +3,16 @@
  *
  * Each job has a different track layout, defect severity,
  * environment theme, and difficulty settings.
+ *
+ * The menu shows three things up top (Money → Shop, Stars → unlocks and
+ * rank, and the Career page), then the contract list. Most of the career
+ * extras (mastery, weekly ladder, login rewards, museum, photo challenges,
+ * the seasonal event…) stay hidden until the player has finished
+ * META_UNLOCK_JOBS contracts, so a new player only sees what they need.
+ * Nothing is deleted: the systems and their saved data keep working.
+ *
+ * Menu sounds go through uiSound() (hover / click / tab / purchase / error /
+ * rankUp), and picking a job fades the screen out (ui/ScreenFade.ts).
  */
 
 import {
@@ -28,13 +38,27 @@ export function loadLongHaul(): LongHaul {
   return loadJSON<LongHaul | null>(HAUL_KEY, null) ?? { seed: Math.floor(Math.random() * 1e9), shift: 0, stars: [] };
 }
 export function saveLongHaul(h: LongHaul): void { saveJSON(HAUL_KEY, h); }
-import { loadGrades, routeCondition, MEDAL_ICON, loadStats, loadBoard, LIVERIES, selectedLivery, selectLivery } from '../game/meta';
+import { loadGrades, routeCondition, MEDAL_ICON, loadStats, loadBoard, LIVERIES, selectedLivery, selectLivery, loadGhost } from '../game/meta';
 import { ACHIEVEMENTS, unlockedAchievements } from '../game/achievements';
 import { GRADE_COLORS, type Grade } from '../game/scoring';
 import {
   loadCareer, saveCareer, buyUpgrade, nextUpgradeCost, jobPay, isUnlocked, totalBestStars,
   formatMoney, UPGRADES, type CareerState, type UpgradeId,
 } from '../game/career';
+import { LOGIN_REWARDS, MAX_SAVERS, PERFECTS_PER_SAVER, type SaverState } from '../game/engage';
+import { CUSTOMERS } from '../game/ops';
+import { hashSeed } from '../game/defects';
+import { GRAND_SHIFTS, GRAND_RANK_INDEX, loadGrand, grandUnlocked, grandSeverity } from '../game/grand';
+import { uiSound } from '../audio/uiSound';
+import { fadeOut } from './ScreenFade';
+import { feet } from './format';
+import { canFullscreen, fullscreenLabel, toggleFullscreen } from './Fullscreen';
+import { openCredits, type CreditsAudio } from './Credits';
+
+/** Contracts finished before the career extras (mastery, ladder, museum…) are shown */
+export const META_UNLOCK_JOBS = 5;
+/** Sections in a Quick Shift (a 3–4 minute job) */
+export const QUICK_SHIFT_SECTIONS = 3;
 
 export interface JobDefinition {
   /** Opt-in risks (random routes, weekly challenge), each raising the pay */
@@ -43,12 +67,18 @@ export interface JobDefinition {
   forceWeather?: number;
   /** Shareable code for a random route (see game/loop.ts) */
   code?: string;
+  /**
+   * No random events: no fires, work crews, broken rail, machine faults,
+   * emergency calls or bounties (Quick Shift). See EventDirector.buildJobEvents.
+   */
+  quiet?: boolean;
   id: string;
   name: string;
   location: string;
   description: string;
   difficulty: 'Easy' | 'Medium' | 'Hard' | 'Expert';
   difficultyColor: string;
+  /** Length in metres, written like '210m' (shown to the player in feet, see feet() in format.ts) */
   trackLength: string;
   sections: number;
   defectSeverity: number;   // 0-1 base severity
@@ -91,7 +121,7 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'transcon',
     region: 'prairie',
-    name: 'BNSF Transcon — Emporia Sub',
+    name: 'Great Plains Transcon — Emporia Sub',
     location: 'Kansas',
     description: 'The Southern Transcon is one of America\'s busiest freight corridors. Long straights across the Great Plains with 100M+ gross tons annually. Head checking and corrugation from high-speed intermodal traffic at 60-70 mph.',
     difficulty: 'Easy',
@@ -122,7 +152,7 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'marias',
     region: 'mountain',
-    name: 'BNSF Hi-Line — Marias Pass',
+    name: 'Northern Tier Hi-Line — Marias Pass',
     location: 'Montana',
     description: 'Crossing the Continental Divide at 5,213 ft — the lowest rail crossing of the Rockies. Sharp 4-8 degree curves on the western descent with heavy coal and grain unit trains. Severe gauge face wear and cold-weather fracture risk.',
     difficulty: 'Medium',
@@ -163,9 +193,9 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'clearing',
     region: 'city',
-    name: 'BRC Clearing Yard Approach',
+    name: 'Lakefront Belt — Clearing Yard Approach',
     location: 'Chicago, IL',
-    description: 'Belt Railway of Chicago — where 25% of US rail freight converges. Tight urban curves around Clearing Yard. Constant stop-and-go traffic causes severe rail crush, corrugation, and switch wear. Night shift on the busiest rail junction in America.',
+    description: 'The Lakefront Belt Railway in Chicago — where a quarter of the nation\'s rail freight converges. Tight urban curves around Clearing Yard. Constant stop-and-go traffic causes severe rail crush, corrugation, and switch wear. Night shift on the busiest rail junction in America.',
     difficulty: 'Hard',
     basePay: 13000,
     starsToUnlock: 7,
@@ -199,9 +229,9 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'coast',
     region: 'coast',
-    name: 'UP Coast Sub — Surf to SLO',
+    name: 'Pacific Shoreline Coast Sub — Surf to SLO',
     location: 'California',
-    description: 'Union Pacific\'s Coast Subdivision between Surf and San Luis Obispo. Tracks run directly along the Pacific Ocean. Salt spray corrosion, base pitting, and mixed-traffic fatigue from Amtrak Coast Starlight and UP freight. Dawn start for golden hour over the ocean.',
+    description: 'The Pacific Shoreline Railroad\'s Coast Subdivision between Surf and San Luis Obispo. Tracks run directly along the Pacific Ocean. Salt spray corrosion, base pitting, and mixed-traffic fatigue from the coastal passenger express and through freight. Dawn start for golden hour over the ocean.',
     difficulty: 'Expert',
     basePay: 18000,
     starsToUnlock: 12,
@@ -241,7 +271,7 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'mojave',
     region: 'desert',
-    name: 'BNSF Needles Sub — Mojave',
+    name: 'Great Plains Needles Sub — Mojave',
     location: 'California / Arizona',
     description: 'The Southern Transcon across the Mojave Desert: long, blistering straights past mesas and dry washes. Heat and blown sand flatten the crown; dry brush means fire risk whenever the stones run hot.',
     difficulty: 'Hard',
@@ -261,7 +291,7 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'cascade',
     region: 'forest',
-    name: 'BNSF Scenic Sub — Stevens Pass',
+    name: 'Cascade Northern Scenic Sub — Stevens Pass',
     location: 'Washington',
     description: 'Through the Cascades toward the Cascade Tunnel: wet rail, tight curves and towering firs. Gauge-side wear on every curve, and a timber trestle-era bridge over the Skykomish.',
     difficulty: 'Expert',
@@ -282,7 +312,7 @@ export const JOBS: JobDefinition[] = [
   {
     id: 'pocahontas',
     region: 'appalachia',
-    name: 'NS Pocahontas District — Coal Line',
+    name: 'Allegheny Southern Pocahontas District — Coal Line',
     location: 'West Virginia',
     description: 'Loaded coal trains grind up the hollows of southern West Virginia. Twisting grades, tipples and tunnels; heavy axle loads leave corrugation and gauge-face damage everywhere.',
     difficulty: 'Expert',
@@ -367,6 +397,38 @@ export class JobSelect {
       overflow-y: auto; /* (top-aligned: centring cut off the top of tall pages) */
     `;
     document.body.appendChild(this.overlay);
+    this.bindSounds();
+    // Keep the fullscreen button's label right (Esc also leaves fullscreen)
+    document.addEventListener('fullscreenchange', () => {
+      this.overlay.querySelectorAll<HTMLElement>('[data-fullscreen]').forEach((b) => { b.textContent = fullscreenLabel(); });
+    });
+  }
+
+  /**
+   * Menu sounds, set up once for the whole screen ("event delegation": the
+   * listeners sit on the overlay, so they keep working after every redraw).
+   *   hover: the pointer moves onto a button or card
+   *   click: a button or card is pressed (buttons with their own sound,
+   *          like tabs and the shop, play that instead: see below)
+   */
+  private bindSounds(): void {
+    const target = (e: Event) => (e.target as HTMLElement | null)?.closest<HTMLElement>(
+      'button, .job-card, [data-mode], [data-upnext], [data-livery], summary');
+    this.overlay.addEventListener('mouseover', (e) => {
+      const el = target(e);
+      // Only when entering the element, not when moving between its children
+      if (el && !el.contains(e.relatedTarget as Node | null)) uiSound('hover');
+    });
+    this.overlay.addEventListener('click', (e) => {
+      const el = target(e);
+      if (!el) return;
+      // These play their own sound (tab / purchase / error / the job pick)
+      if (el.matches('[data-tab], [data-goto], [data-upgrade], [data-hire], [data-machine], [data-code-go], [data-sound="own"]')) return;
+      if (el.matches('.job-card, [data-mode], [data-upnext], [data-upnext-go], [data-practice], [data-variant]')) return; // pick() clicks
+      if (el.matches('[data-livery]') && el.dataset.ok !== 'true') { uiSound('error'); return; }
+      if (el.matches('summary')) { uiSound('tab'); return; }
+      uiSound('click');
+    });
   }
 
   /** "Best ★★★☆☆ · RQI 92 · 4:31" for a completed job, or a not-yet-completed hint */
@@ -489,6 +551,67 @@ export class JobSelect {
     return job;
   }
 
+  /**
+   * Today's Quick Shift: a 3–4 minute job for a short session or for
+   * learning. It's a generated route (game/routes.ts, the same as the daily
+   * and random contracts) cut down to QUICK_SHIFT_SECTIONS sections, with
+   * light damage and `quiet` set, so no random events fire. Like the first
+   * shifts (see firstShift) the pay is scaled to the sections.
+   */
+  static quickShiftJob(totalStars: number, day = todayKey()): JobDefinition {
+    // A gentle level whatever the career: this is meant to be relaxed
+    const r = generateRoute(hashSeed('quick-' + day), Math.min(totalStars, 8));
+    const job = JobSelect.routeToJob(r);
+    const sections = QUICK_SHIFT_SECTIONS;
+    // Keep only as much track as 3 sections need (lead-in + sections + run-out)
+    const needZ = sections * 20 + 110 + 120;
+    const cut = job.trackPoints.findIndex((p) => p.z > needZ);
+    if (cut > 2) job.trackPoints = job.trackPoints.slice(0, cut + 1);
+    job.id = `quick-${day}`;
+    job.name = `Quick Shift — ${r.name}`;
+    job.description = 'A short shift: three sections, light damage and no surprises. About 3–4 minutes.';
+    job.sections = sections;
+    job.trackLength = `${sections * 20 + 110}m`;
+    job.defectSeverity = Math.min(0.6, r.defectSeverity * 0.7);
+    job.difficulty = 'Easy';
+    job.difficultyColor = '#44cc44';
+    job.basePay = Math.round(r.basePay * sections / r.sections / 100) * 100;
+    job.quiet = true;
+    return job;
+  }
+
+  /**
+   * The next shift of the Grand Contract (the ending, see game/grand.ts) as a
+   * job. A weak previous shift leaves more damage, as on the long haul.
+   */
+  static grandJob(): JobDefinition {
+    const st = loadGrand();
+    const s = GRAND_SHIFTS[Math.min(st.shift, GRAND_SHIFTS.length - 1)];
+    return {
+      id: s.id, name: s.name, location: s.location, description: s.description, region: s.region, scenery: s.scenery,
+      difficulty: 'Expert', difficultyColor: '#ffd84a', basePay: s.basePay, starsToUnlock: 0,
+      trackLength: `${s.sections * 20 + 110}m`, sections: s.sections, timeOfDay: s.timeOfDay, seed: s.seed,
+      defectSeverity: s.defectSeverity * grandSeverity(st),
+      trackPoints: s.points.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+    };
+  }
+
+  /**
+   * Leave the menu for a job: a click sound, the screen fades out, then the
+   * Game gets the job (and fades back in once the world is ready).
+   */
+  private picking = false;
+  private pick(job: JobDefinition, resolve: (job: JobDefinition) => void): void {
+    if (this.picking) return; // a double click shouldn't start two jobs
+    this.picking = true;
+    uiSound('click');
+    void fadeOut(220).then(() => {
+      this.overlay.style.display = 'none';
+      this.picking = false;
+      resolve(job);
+    });
+  }
+
   /** Which tab of the contract screen is showing */
   tab: 'contracts' | 'modes' | 'shop' = 'contracts';
   /** Modifiers the player has switched on for the random route */
@@ -515,9 +638,20 @@ export class JobSelect {
     const evDone = loadEventRewards().includes(ev.livery.id);
     const ladder = this.ladder(totalStars);
     const evRoute = JobSelect.eventJob(totalStars);
+    // New players see the simple modes; the rest open up after a few contracts
+    const veteran = stats.jobs >= META_UNLOCK_JOBS;
+    const quick = JobSelect.quickShiftJob(totalStars);
+    const qRec = records[quick.id];
     return `
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px;">
-        <div data-mode="event" style="${card} border-color: rgba(255,120,200,0.5); background: rgba(255,120,200,0.06);">
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; margin-bottom: 16px;">
+        <div data-mode="quick" style="${card} border-color: rgba(125,255,138,0.45); background: rgba(125,255,138,0.05);">
+          <div style="font-size: 10px; letter-spacing: 3px; color: #7dff8a;">QUICK SHIFT · 3–4 MIN</div>
+          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${quick.name.replace('Quick Shift — ', '')}</div>
+          <div style="font-size: 11px; color: #888; margin-top: 2px;">${quick.location} · ${quick.sections} sections · light damage</div>
+          <div style="font-size: 11px; color: #aaa; margin-top: 6px;">${qRec ? `Today's best: <span style="color:#ffdd00">${'★'.repeat(qRec.bestStars)}</span>`
+            : 'No fires, crews or breakdowns: just you and the rail. Good for a short break or for practice.'}</div>
+        </div>
+        ${veteran ? `<div data-mode="event" style="${card} border-color: rgba(255,120,200,0.5); background: rgba(255,120,200,0.06);">
           <div style="font-size: 10px; letter-spacing: 3px; color: #ff88cc;">SEASONAL EVENT · ${ev.name.toUpperCase()}</div>
           <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${evRoute.name.split(' — ')[1] ?? evRoute.name}</div>
           <div style="font-size: 11px; color: #888; margin-top: 2px;">${evRoute.location} · ${evRoute.sections} sections · pay ×${ev.pay}</div>
@@ -532,7 +666,7 @@ export class JobSelect {
             return `<div style="font-size: 12px; margin: 3px 0; color: ${done ? '#7dff8a' : '#ddd'};">${done ? '✓' : '○'} ${j ? j.name.split(' — ')[0] : id}
               <span style="color:#888; font-size: 11px;">${done ? 'done' : best ? `beat ${formatMoney(best.score)}` : 'finish it once'}</span></div>`; }).join('')}
           <div style="font-size: 11px; color: #ffcc77; margin-top: 6px;">${formatMoney(LADDER_RUNG_PAY)} a rung · all three +${formatMoney(LADDER_TOP_PAY)} and a streak saver</div>
-        </div>
+        </div>` : ''}
         <div data-mode="daily" style="${card}">
           <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00;">DAILY CONTRACT · ${todayKey()}</div>
           <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${daily.name.replace('Daily Contract — ', '')}</div>
@@ -552,7 +686,7 @@ export class JobSelect {
           <div style="font-size: 11px; color: #888; margin-top: 2px;">${rnd.location} · ${rnd.sections} sections · ${rnd.difficulty}
             · pays up to <span style="color:#44cc44">${formatMoney(jobPay(rnd.basePay, 5))}</span></div>
           <div style="font-size: 11px; color: #777; margin-top: 6px;">Never the same twice — harder as your career grows</div>
-          <div style="display:flex; flex-wrap: wrap; gap: 4px; margin-top: 8px;">
+          ${veteran ? `<div style="display:flex; flex-wrap: wrap; gap: 4px; margin-top: 8px;">
             ${(Object.keys(MODIFIERS) as ModifierId[]).map((id) => { const on = this.selectedMods.includes(id); return `<button data-mod="${id}"
               title="${MODIFIERS[id].desc}" style="font-size: 10px; padding: 2px 6px; border-radius: 10px; cursor: pointer;
               border: 1px solid ${on ? '#ff8844' : '#444'}; background: ${on ? 'rgba(255,136,68,0.25)' : 'transparent'}; color: ${on ? '#ffbb88' : '#999'};">
@@ -566,9 +700,9 @@ export class JobSelect {
               background: #0b0d14; color: #ddd; border: 1px solid #444; border-radius: 4px; text-transform: uppercase;">
             <button data-code-go style="font-size: 11px; padding: 4px 8px; border-radius: 4px; cursor: pointer; background: rgba(138,208,255,0.15);
               color: #8ad0ff; border: 1px solid #8ad0ff;">PLAY</button>
-          </div>
+          </div>` : ''}
         </div>
-        ${(() => {
+        ${!veteran ? '' : (() => {
           const w = weeklyChallenge();
           const wr = generateRoute(w.seed % 1000000000, totalStars + 6);
           const best = records[`weekly-${w.week}`];
@@ -579,7 +713,7 @@ export class JobSelect {
           <div style="font-size: 11px; margin-top: 6px; color: #aaa;">${best ? `Your best this week: <span style="color:#ffdd00">${'★'.repeat(best.bestStars)}</span>` : 'Same challenge for everyone all week'} · pay ×${modifierPay(w.modifiers)}</div>
         </div>`;
         })()}
-        ${(() => {
+        ${!veteran ? '' : (() => {
           const h = loadLongHaul();
           return `<div data-mode="longhaul" style="${card}">
           <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00;">LONG HAUL · SHIFT ${h.shift + 1}/${LONG_HAUL_SHIFTS}</div>
@@ -590,9 +724,12 @@ export class JobSelect {
         })()}
         <button data-practice title="A short test track: one section of each kind of damage, no deadline, no pay"
           style="background: rgba(120,200,255,0.06); color: #cfe8ff; border: 1px solid rgba(120,200,255,0.3);
-          border-radius: 8px; padding: 0 14px; cursor: pointer; font-size: 12px; letter-spacing: 2px;">PRACTICE<br>YARD</button>
+          border-radius: 8px; padding: 14px; cursor: pointer; font-size: 12px; letter-spacing: 2px;">PRACTICE<br>YARD</button>
 
-      </div>`;
+      </div>
+      ${veteran ? '' : `<div style="text-align: center; font-size: 11px; color: #777; margin-bottom: 10px;">
+        🔒 Seasonal events, the weekly ladder and challenge, the three-shift long haul and route codes open up after
+        ${META_UNLOCK_JOBS} contracts (${stats.jobs}/${META_UNLOCK_JOBS})</div>`}`;
   }
 
   /**
@@ -620,13 +757,33 @@ export class JobSelect {
           ${i + 1}. ${e.initials.padEnd(3)} &nbsp;$${e.score.toLocaleString('en-US')} &nbsp;<span style="color:${GRADE_COLORS[e.grade as Grade]}">${e.grade}</span> &nbsp;${formatTime(e.time)}</div>`).join('')}</div>`;
     }).join('') || '<div style="color:#666; font-size: 12px;">No runs on the board yet.</div>';
 
+    // The page is a list of collapsible sections (<details>): the overview and
+    // rank are open, the rest are one click away. The extras only appear once
+    // the player has finished META_UNLOCK_JOBS contracts.
+    const veteran = s.jobs >= META_UNLOCK_JOBS;
+    const sec = (title: string, open = false) => `<details ${open ? 'open' : ''} style="border-top: 1px solid rgba(255,255,255,0.08); padding: 10px 0;">
+      <summary style="cursor: pointer; font-size: 11px; letter-spacing: 3px; color: #bbb; padding: 4px 0;">${title}</summary>
+      <div style="padding: 12px 2px 6px;">`;
+    const end = '</div></details>';
+    const rankNow = rankFor(progress.stars);
+    const grand = loadGrand();
+    const login = loadJSON<LoginState | null>('login-v1', null);
+    const savers = loadJSON<SaverState>('savers-v1', { savers: 0, progress: 0 });
+    const ladder = this.ladder(progress.stars);
+    const small = 'font-size: 11px; color: #999; line-height: 1.6;';
+
     this.overlay.innerHTML = `
-      <div style="max-width: 900px; padding: 30px 20px; margin: 20px auto;">
-        <div style="display:flex; justify-content: space-between; align-items: center; margin-bottom: 18px;">
+      <div style="width: 100%; max-width: 900px; padding: 30px 20px; margin: 20px auto; box-sizing: border-box;">
+        <div style="display:flex; justify-content: space-between; align-items: center; margin-bottom: 18px; gap: 8px; flex-wrap: wrap;">
           <div style="font-size: 24px; font-weight: 700; letter-spacing: 2px;">CAREER</div>
-          <button data-back style="background: var(--ui-accent, #e8a020); color: #000; border: none; border-radius: 4px; padding: 8px 18px; cursor: pointer; font-weight: 600;">BACK TO JOBS</button>
+          <div style="display: flex; gap: 8px;">
+            <button data-credits style="background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px;
+              padding: 8px 14px; cursor: pointer; font-size: 12px;">CREDITS</button>
+            <button data-back style="background: var(--ui-accent, #e8a020); color: #000; border: none; border-radius: 4px; padding: 8px 18px; cursor: pointer; font-weight: 600;">BACK TO JOBS</button>
+          </div>
         </div>
-        <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 22px;">
+        ${sec('OVERVIEW', true)}
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 22px;">
           ${stat('CONTRACTS DONE', String(s.jobs))}
           ${stat('SECTIONS RESTORED', String(s.sections))}
           ${stat('TRACK RESTORED', `${(s.feetRestored / 5280).toFixed(2)} mi`)}
@@ -641,7 +798,51 @@ export class JobSelect {
           ${JOBS.map((j) => { const g = grades[j.id]; return `<div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 6px; padding: 8px 12px; font-size: 12px;">
             ${j.location} <b style="color:${g ? GRADE_COLORS[g.grade] : '#555'}; margin-left: 6px;">${g ? g.grade : '–'}</b> ${g?.medal ? MEDAL_ICON[g.medal] : ''}</div>`; }).join('')}
         </div>
-        <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">GRINDER PAINT</div>
+        ${end}
+        ${sec(`RANK & STARS · ★ ${progress.stars} · ${rankNow.rank.name.toUpperCase()}`, true)}
+        <div style="${small} margin-bottom: 10px;">Stars are your best result on each contract (plus mastery badges). They unlock
+          contracts and raise your rank; each rank brings a perk.${rankNow.next ? ` <b style="color:#ffdd00;">${rankNow.next.stars - progress.stars} more ★</b> to ${rankNow.next.name}.` : ''}</div>
+        <div style="display:flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+          ${RANKS.map((r, i) => { const here = rankNow.index; return `<div style="border: 1px solid ${i === here ? '#8ad0ff' : 'rgba(255,255,255,0.08)'};
+            border-radius: 6px; padding: 8px 10px; opacity: ${i <= here ? 1 : 0.45}; min-width: 130px;">
+            <div style="font-size: 12px; font-weight: 600; color: ${i === here ? '#8ad0ff' : '#ddd'};">${r.name}</div>
+            <div style="font-size: 10px; color: #888;">★ ${r.stars} · ${i === GRAND_RANK_INDEX ? 'unlocks the Grand Contract · ' : ''}${r.perk}</div></div>`; }).join('')}
+        </div>
+        <div style="${small}">${grand.completions > 0 ? `🏁 Grand Contract finished ${grand.completions}×. The line is yours.`
+          : grandUnlocked(rankNow.index) ? `🏁 The Grand Contract is open: shift ${grand.shift + 1} of ${GRAND_SHIFTS.length} is on the Contracts tab.`
+          : `🏁 The Grand Contract, the last job of your career, opens at ${RANKS[GRAND_RANK_INDEX].name}.`}</div>
+        ${end}
+        ${veteran ? `
+        ${sec('ROUTE MASTERY & BADGES')}
+        <div style="${small} margin-bottom: 10px;">Every finish adds its stars to that route's mastery. Levels unlock Storm and Hard variants;
+          badges are worth a career star each.</div>
+        ${JOBS.filter((j) => records[j.id]).map((j) => `<div style="margin-bottom: 8px;"><div style="font-size: 12px; color: #ffcc55; margin-bottom: 4px;">${j.name}</div>
+          ${this.masteryHTML(j.id)}</div>`).join('') || '<div style="color:#666; font-size: 12px;">Finish a contract to start its mastery.</div>'}
+        ${end}
+        ${sec('THIS WEEK: LADDER, STREAK SAVERS, LOGIN BONUS')}
+        <div style="${small}">
+          <div><b style="color:#7dff8a;">Weekly ladder ${ladder.week}:</b> ${ladder.done.length}/${ladder.routes.length} rungs.
+            Beat your own best pay on ${ladder.routes.map((id) => JOBS.find((x) => x.id === id)?.name.split(' — ')[0] ?? id).join(', ')}
+            (${formatMoney(LADDER_RUNG_PAY)} a rung, +${formatMoney(LADDER_TOP_PAY)} and a streak saver for all three).</div>
+          <div style="margin-top: 6px;"><b style="color:#8ad0ff;">Streak savers: ${savers.savers}/${MAX_SAVERS}.</b>
+            A saver keeps your combo alive once when a section goes wrong. You earn one every ${PERFECTS_PER_SAVER} perfect passes
+            (${savers.progress}/${PERFECTS_PER_SAVER} so far).</div>
+          <div style="margin-top: 6px;"><b style="color:#ffcc77;">Login bonus:</b> day ${login?.day ?? 0} of ${LOGIN_REWARDS.length}.
+            Open the job menu on days in a row for ${LOGIN_REWARDS.map((r) => formatMoney(r)).join(' → ')}.</div>
+        </div>
+        ${end}
+        ${sec('ON THE JOB: CUSTOMERS & BOUNTIES')}
+        <div style="${small}">
+          ${Object.values(CUSTOMERS).map((c) => `<div style="margin-bottom: 4px;">🤝 <b style="color:#ddd;">${c.name}</b> wants ${c.wants}
+            (+${Math.round(c.bonus * 100)}% pay).</div>`).join('')}
+          <div style="margin-top: 8px;">◎ <b style="color:#ff88cc;">Bounties</b> are offered mid-job when you're on a 3★ streak:
+            keep it going for a few more sections for extra pay.</div>
+        </div>
+        ${end}` : `<div style="border-top: 1px solid rgba(255,255,255,0.08); padding: 14px 0; font-size: 12px; color: #888;">
+          🔒 After ${META_UNLOCK_JOBS} contracts (${s.jobs}/${META_UNLOCK_JOBS}) this page adds route mastery, the weekly ladder, streak savers,
+          login bonuses, customers, bounties, the museum and photo challenges.</div>`}
+        ${sec('GRINDER PAINT')}
+        <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">PAINT SCHEMES</div>
         <div style="display:flex; gap: 10px; flex-wrap: wrap; margin-bottom: 22px;">
           ${LIVERIES.map((l) => { const ok = l.unlocked(progress); const sel = l.id === current.id; return `
             <div data-livery="${l.id}" data-ok="${ok}" title="${ok ? 'Paint the grinder' : 'Locked: ' + l.unlockText}" style="width: 118px; cursor: ${ok ? 'pointer' : 'not-allowed'};
@@ -673,14 +874,9 @@ export class JobSelect {
             <div style="height: 22px; border-radius: 3px; background: ${e.livery.body}; box-shadow: inset 0 -6px 0 #${e.livery.trim.toString(16).padStart(6, '0')};"></div>
             <div style="font-size: 11px; margin-top: 5px;">${e.livery.name}</div><div style="font-size: 9px; color: #888;">${e.name}</div></div>`).join('')}</div>` : ''}`;
         })()}
-        <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">RANK</div>
-        <div style="display:flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px;">
-          ${RANKS.map((r, i) => { const here = rankFor(progress.stars).index; return `<div style="border: 1px solid ${i === here ? '#8ad0ff' : 'rgba(255,255,255,0.08)'};
-            border-radius: 6px; padding: 8px 10px; opacity: ${i <= here ? 1 : 0.45}; min-width: 130px;">
-            <div style="font-size: 12px; font-weight: 600; color: ${i === here ? '#8ad0ff' : '#ddd'};">${r.name}</div>
-            <div style="font-size: 10px; color: #888;">★ ${r.stars} · ${r.perk}</div></div>`; }).join('')}
-        </div>
-        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 22px;">
+        ${end}
+        ${veteran ? `${sec(`MUSEUM & PHOTO CHALLENGES · ${loadMuseum().length + loadPhotos().length}/${COLLECTIBLES.length + Object.keys(PHOTO_CHALLENGES).length}`)}
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 24px; margin-bottom: 10px;">
           <div>
             <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">MUSEUM · ${loadMuseum().length}/${COLLECTIBLES.length}</div>
             <div style="font-size: 10px; color: #777; margin-bottom: 6px;">Something glints by the rail? Look with camera 5 (grind) as you pass.</div>
@@ -696,20 +892,19 @@ export class JobSelect {
               ${got ? '📸' : '·'} ${p.name} <span style="font-size: 10px; color: #888;">— ${p.how} (${formatMoney(p.reward)})</span></div>`; }).join('')}
           </div>
         </div>
-        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 24px;">
-          <div>
-            <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">ACHIEVEMENTS · ${Object.keys(got).length}/${ACHIEVEMENTS.length}</div>
+        ${end}` : ''}
+        ${sec(`ACHIEVEMENTS · ${Object.keys(got).length}/${ACHIEVEMENTS.length}`)}
             ${ACHIEVEMENTS.map((a) => `<div style="padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04); opacity: ${got[a.id] ? 1 : 0.45};">
               <span style="font-size: 12px;">${got[a.id] ? '🏆' : '·'} ${a.name}</span>
               <span style="font-size: 10px; color: #888;"> — ${a.description}</span></div>`).join('')}
-          </div>
-          <div>
-            <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">LEADERBOARDS (THIS COMPUTER)</div>
+        ${end}
+        ${sec('LEADERBOARDS (THIS COMPUTER)')}
             ${boards}
-          </div>
-        </div>
+        ${end}
       </div>`;
     this.overlay.querySelector('[data-back]')!.addEventListener('click', () => this.render(resolve));
+    this.overlay.querySelector('[data-credits]')?.addEventListener('click', () => { void openCredits({ audio: this.audio }); });
+    this.bindVariants(resolve);
     // Custom paint editor
     const readPaint = () => {
       const v = (k: string) => this.overlay.querySelector<HTMLInputElement>(`[data-paint="${k}"]`)?.value ?? '';
@@ -735,6 +930,53 @@ export class JobSelect {
 
   /** Game hooks this to open the settings menu */
   onOpenSettings: (() => void) | null = null;
+
+  /** Game sets this so the credits can play the ending theme */
+  audio: CreditsAudio | null = null;
+
+  /**
+   * A contract card's mastery variants (Storm / Hard), once earned. The full
+   * mastery bar and badges are on the Career page.
+   */
+  private variantsHTML(jobId: string): string {
+    const level = masteryLevel(loadMastery()[jobId] ?? 0);
+    if (level < 2) return '';
+    const btn = (variant: string, label: string, ok: boolean) => ok ? `<button data-variant="${variant}" data-job-id="${jobId}" style="font-size: 10px;
+      padding: 3px 8px; border-radius: 4px; cursor: pointer; border: 1px solid #ff8844; background: rgba(255,136,68,0.15); color: #ffbb88;">${label}</button>` : '';
+    return `<div data-stop style="display:flex; align-items: center; gap: 6px; margin: -4px 0 12px; font-size: 10px; color: #ffcc55;">
+      MASTERY ${level} ${btn('storm', '⛈ STORM', level >= 2)} ${btn('hard', '☠ HARD +30%', level >= 3)}</div>`;
+  }
+
+  /** Mastery variant buttons (on the cards and the Career page): play Storm / Hard */
+  private bindVariants(resolve: (job: JobDefinition) => void): void {
+    this.overlay.querySelectorAll<HTMLButtonElement>('[data-variant]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation(); // don't also trigger the card
+      const base = JOBS.find((j) => j.id === b.dataset.jobId)!;
+      const job: JobDefinition = b.dataset.variant === 'storm'
+        ? { ...base, name: `${base.name} · Storm`, forceWeather: 0.85 }
+        : { ...base, name: `${base.name} · Hard`, defectSeverity: base.defectSeverity * 1.25, basePay: Math.round(base.basePay * 1.3) };
+      this.pick(job, resolve);
+    }));
+    this.overlay.querySelectorAll<HTMLElement>('[data-stop]').forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
+    // "Watch best run" (#49): the Game sees watchRequested and replays instead of playing
+    this.overlay.querySelectorAll<HTMLButtonElement>('[data-watch]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation(); // don't also trigger the card
+      const job = JOBS.find((j) => j.id === b.dataset.watch);
+      if (!job) return;
+      this.watchRequested = true;
+      this.pick(job, resolve);
+    }));
+  }
+
+  /** The player asked to WATCH the picked contract's best run, not play it (Game reads and clears this) */
+  watchRequested = false;
+
+  /** A small "▶ WATCH BEST RUN" button for a contract card, if a best run is saved */
+  private watchHTML(jobId: string): string {
+    return loadGhost(jobId) ? `<button data-watch="${jobId}" title="Replay your fastest run with the director camera"
+      style="font-size: 10px; padding: 3px 9px; margin-top: 8px; cursor: pointer; background: transparent; color: #cfe8ff;
+      border: 1px solid rgba(207,232,255,0.5); border-radius: 10px; font-family: inherit;">▶ WATCH BEST RUN</button>` : '';
+  }
 
   /** Game hooks this to repaint the grinder when a new livery is picked */
   onLiveryChange: (() => void) | null = null;
@@ -771,12 +1013,13 @@ export class JobSelect {
   /** Depot: hire crew (perks) and buy / pick a grinding machine */
   private depotHTML(money: number): string {
     const d = loadDepot();
-    const btn = (attr: string, label: string, enabled: boolean) => `<button ${attr} ${enabled ? '' : 'disabled'} style="margin-top: 8px; font-size: 11px;
+    // (not `disabled` when you can't afford it: the click plays the "error" sound instead)
+    const btn = (attr: string, label: string, enabled: boolean) => `<button ${attr} data-afford="${enabled}" aria-disabled="${!enabled}" style="margin-top: 8px; font-size: 11px;
       padding: 6px 12px; border-radius: 4px; cursor: ${enabled ? 'pointer' : 'default'}; border: 1px solid ${enabled ? '#ffaa00' : '#444'};
       background: ${enabled ? 'rgba(255,170,0,0.15)' : 'transparent'}; color: ${enabled ? '#ffcc77' : '#777'};">${label}</button>`;
     return `
       <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin: 4px 0 10px;">MACHINES</div>
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 22px;">
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; margin-bottom: 22px;">
         ${(Object.keys(MACHINES) as MachineId[]).map((id) => { const m = MACHINES[id]; const owned = d.machines.includes(id); const active = d.active === id;
           return `<div style="background: rgba(255,255,255,0.03); border: 1px solid ${active ? '#ffaa00' : 'rgba(255,255,255,0.08)'}; border-radius: 8px; padding: 14px;">
             <div style="font-size: 15px; font-weight: 600;">${m.name} ${active ? '<span style="font-size: 10px; color: #ffaa00;">IN SERVICE</span>' : ''}</div>
@@ -785,7 +1028,7 @@ export class JobSelect {
           </div>`; }).join('')}
       </div>
       <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 10px;">CREW</div>
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px;">
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px;">
         ${(Object.keys(CREW) as CrewId[]).map((id) => { const c = CREW[id]; const hired = d.crew.includes(id);
           return `<div style="background: rgba(255,255,255,0.03); border: 1px solid ${hired ? 'rgba(125,255,138,0.4)' : 'rgba(255,255,255,0.08)'}; border-radius: 8px; padding: 14px;">
             <div style="font-size: 10px; letter-spacing: 2px; color: #8ad0ff;">${c.role.toUpperCase()}</div>
@@ -800,7 +1043,7 @@ export class JobSelect {
     let html = `
       <div style="margin-top: 28px;">
         <div style="font-size: 11px; color: rgba(255,170,0,0.6); letter-spacing: 6px; margin-bottom: 10px; text-align: center;">GRINDER UPGRADES</div>
-        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">`;
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px;">`;
     for (const up of UPGRADES) {
       const level = career.upgrades[up.id];
       const cost = nextUpgradeCost(career, up.id);
@@ -808,7 +1051,7 @@ export class JobSelect {
       const pips = '●'.repeat(level) + '○'.repeat(up.costs.length - level);
       const button = cost === null
         ? `<div style="color: #44cc44; font-size: 11px; font-weight: 600;">MAXED</div>`
-        : `<button class="buy-upgrade" data-upgrade="${up.id}" ${canBuy ? '' : 'disabled'} style="
+        : `<button class="buy-upgrade" data-upgrade="${up.id}" aria-disabled="${!canBuy}" style="
             background: ${canBuy ? 'var(--ui-accent, #e8a020)' : 'rgba(255,255,255,0.06)'};
             color: ${canBuy ? '#000' : '#666'}; border: none; border-radius: 4px;
             padding: 6px 12px; font-size: 11px; font-weight: 600; cursor: ${canBuy ? 'pointer' : 'not-allowed'};
@@ -826,16 +1069,60 @@ export class JobSelect {
     return html + `</div></div>`;
   }
 
+  /**
+   * The Grand Contract card at the top of the contract list: playable at
+   * Chief Engineer, a locked teaser for experienced players before that,
+   * and nothing at all for new players (one goal at a time).
+   */
+  private grandHTML(rankIndex: number, unlockAll: boolean, jobsDone: number): string {
+    const open = unlockAll || grandUnlocked(rankIndex);
+    if (!open && jobsDone < META_UNLOCK_JOBS) return '';
+    const st = loadGrand();
+    const shift = GRAND_SHIFTS[Math.min(st.shift, GRAND_SHIFTS.length - 1)];
+    const gold = '#ffd84a';
+    return `<div ${open ? 'data-mode="grand"' : ''} style="margin-bottom: 16px; border-radius: 10px; padding: 16px 18px;
+        cursor: ${open ? 'pointer' : 'default'}; border: 1px solid ${open ? gold : 'rgba(255,216,74,0.25)'};
+        background: linear-gradient(90deg, rgba(255,216,74,${open ? 0.14 : 0.04}), rgba(255,216,74,0.02)); opacity: ${open ? 1 : 0.7};">
+      <div style="font-size: 10px; letter-spacing: 3px; color: ${gold};">🏁 THE GRAND CONTRACT${st.completions ? ` · FINISHED ${st.completions}×` : ''}</div>
+      ${open ? `<div style="font-size: 17px; font-weight: 700; margin-top: 4px;">Shift ${st.shift + 1} of ${GRAND_SHIFTS.length}: ${shift.name.split(' — ')[1]}</div>
+        <div style="font-size: 12px; color: #bbb; margin-top: 4px; line-height: 1.5;">${shift.description}</div>
+        <div style="font-size: 11px; color: #888; margin-top: 6px;">Kansas → Montana → the Pacific · ${shift.sections} sections ·
+          ${st.stars.length ? 'so far ' + st.stars.map((s) => '★'.repeat(s)).join(' · ') : 'a weak shift leaves more damage for the next'}
+          · pays up to <span style="color:#44cc44">${formatMoney(jobPay(shift.basePay, 5))}</span> + a big bonus at the end</div>`
+      : `<div style="font-size: 13px; color: #bbb; margin-top: 4px;">The last job of your career: one long haul from Kansas to the Pacific.
+          🔒 Reach ${RANKS[GRAND_RANK_INDEX].name} (★ ${RANKS[GRAND_RANK_INDEX].stars}) to take it.</div>`}
+    </div>`;
+  }
+
   /** Show job selection and return the chosen job */
   /** @param auto - skip the menu and take this job straight away (CONTINUE on the title screen) */
   show(auto?: JobDefinition): Promise<JobDefinition> {
+    this.picking = false;
+    this.rankNote = '';
     if (auto) { this.claimLoginReward(); return Promise.resolve(auto); }
     return new Promise((resolve) => this.render(resolve));
   }
 
-  /** Draw the whole screen; re-run after buying an upgrade */
+  /** "PROMOTED TO …" line, shown while the menu stays open after a rank-up */
+  private rankNote = '';
+  /**
+   * The menu remembers the last rank it showed. If the rank went up since,
+   * say so (with the rankUp sound). The very first time it just remembers.
+   */
+  private checkRankUp(totalStars: number): void {
+    const now = rankFor(totalStars);
+    const seen = loadJSON<number | null>('rank-seen-v1', null);
+    saveJSON('rank-seen-v1', now.index);
+    if (seen === null || now.index <= seen) return;
+    uiSound('rankUp');
+    this.rankNote = `PROMOTED TO ${now.rank.name.toUpperCase()}! Perk: ${now.rank.perk}`
+      + (grandUnlocked(now.index) ? ' · The Grand Contract is open on the Contracts tab' : '');
+  }
+
   /** Daily login reward ladder: claimed the first time the menu opens each day */
   private claimLoginReward(): void {
+    // A career extra: it starts once the player has finished a few contracts
+    if (loadStats().jobs < META_UNLOCK_JOBS) return;
     const res = claimLogin(loadJSON<LoginState | null>('login-v1', null), dayKey(0), dayKey(-1));
     if (!res) return;
     saveJSON('login-v1', res.state);
@@ -852,22 +1139,45 @@ export class JobSelect {
       const totalStars = totalBestStars(records);
       // Dev/testing shortcut: add ?unlock to the URL to open every contract
       const unlockAll = new URLSearchParams(window.location.search).has('unlock');
+      this.checkRankUp(totalStars);
+      const stats = loadStats();
+      const rank = rankFor(totalStars);
+      // What the stars buy next: the next locked contract, else the next rank
+      const nextJob = JOBS.filter((j) => j.starsToUnlock > totalStars).sort((a, b) => a.starsToUnlock - b.starsToUnlock)[0];
+      const starNext = nextJob ? `${nextJob.starsToUnlock - totalStars}★ to ${nextJob.name.split(' — ')[0]}`
+        : rank.next ? `${rank.next.stars - totalStars}★ to ${rank.next.name}` : 'top rank';
+      // (flex 1 1 96px: three side by side even on a phone, each up to 230 px wide)
+      const chip = (color: string) => `display: flex; flex-direction: column; align-items: center; flex: 1 1 96px; max-width: 230px;
+        min-width: 0; padding: 8px 10px; text-align: center;
+        border-radius: 8px; cursor: pointer; font-family: inherit; color: ${color}; background: rgba(255,255,255,0.04);
+        border: 1px solid ${color}55;`;
+      const sub = 'font-size: 10px; font-weight: 500; color: #999; letter-spacing: 1px; margin-top: 2px;';
+      const corner = `background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid rgba(255,255,255,0.15);
+        border-radius: 4px; padding: 6px 12px; font-size: 11px; cursor: pointer;`;
       let html = `
-        <div style="width: 100%; max-width: 900px; padding: 30px 20px; margin: 20px auto; box-sizing: border-box;">
-          <div style="text-align: center; margin-bottom: 20px;">
-            <button data-settings style="float: right; background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid rgba(255,255,255,0.15);
-              border-radius: 4px; padding: 6px 12px; font-size: 11px; cursor: pointer;">⚙ SETTINGS</button>
+        <div style="width: 100%; max-width: 900px; padding: 20px 16px 30px; margin: 10px auto; box-sizing: border-box;">
+          <div style="text-align: center; margin-bottom: 18px;">
+            <div style="display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 4px;">
+              ${canFullscreen() ? `<button data-fullscreen style="${corner}">${fullscreenLabel()}</button>` : ''}
+              <button data-settings style="${corner}">⚙ SETTINGS</button>
+            </div>
             <div style="font-size: 11px; color: rgba(255,170,0,0.6); letter-spacing: 6px; margin-bottom: 6px;">SELECT CONTRACT</div>
             <div style="font-size: 28px; font-weight: 700; letter-spacing: 2px;">AVAILABLE JOBS</div>
-            <div style="margin-top: 10px; font-size: 14px; color: #aaa;">
-              <span style="color: #44cc44; font-weight: 700;">${formatMoney(career.money)}</span>
-              &nbsp;·&nbsp; <span style="color: #ffdd00;">★ ${totalStars}</span> career stars
-              &nbsp;·&nbsp; <span style="color: #8ad0ff;" title="Perk: ${rankFor(totalStars).rank.perk}">${rankFor(totalStars).rank.name.toUpperCase()}</span>
+            <!-- The three things to keep track of: money (Shop), stars (unlocks + rank), career page -->
+            <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 12px;">
+              <button data-goto="shop" title="Money: spend it on upgrades, crew and machines in the Shop" style="${chip('#44cc44')}">
+                <span style="font-size: 16px; font-weight: 700;">${formatMoney(career.money)}</span><span style="${sub}">MONEY · SHOP</span></button>
+              <button data-goto="contracts" title="Stars: your best result on each contract. They unlock contracts and raise your rank (${rank.rank.name}: ${rank.rank.perk})"
+                style="${chip('#ffdd00')}"><span style="font-size: 16px; font-weight: 700;">★ ${totalStars}</span>
+                <span style="${sub}">${rank.rank.name.toUpperCase()} · ${starNext}</span></button>
+              <button data-goto="career" title="Stats, rank, paint, achievements${stats.jobs >= META_UNLOCK_JOBS ? ', mastery, museum and more' : ''}"
+                style="${chip('#8ad0ff')}"><span style="font-size: 16px; font-weight: 700;">CAREER</span><span style="${sub}">${stats.jobs} CONTRACTS DONE</span></button>
             </div>
-            <div style="margin-top: 4px; font-size: 10px; color: #777;" title="Money and stars do different jobs">
-              <span style="color:#44cc44">$</span> buys upgrades, crew and machines in the Shop ·
-              <span style="color:#ffdd00">★</span> (your best stars on each contract) unlocks contracts and raises your rank</div>
+            ${stats.jobs < META_UNLOCK_JOBS ? `<div style="margin-top: 6px; font-size: 10px; color: #777;">
+              <span style="color:#44cc44">$</span> buys upgrades in the Shop ·
+              <span style="color:#ffdd00">★</span> (your best stars on each contract) unlocks contracts and raises your rank</div>` : ''}
             ${(() => { const g = currentGoal(); return g ? `<div style="margin-top: 6px; font-size: 12px; color: #ffcc77;">NEXT GOAL: ${g}</div>` : ''; })()}
+            ${this.rankNote ? `<div style="margin-top: 6px; font-size: 13px; font-weight: 700; color: #8ad0ff;">▲ ${this.rankNote}</div>` : ''}
             ${this.loginNote ? `<div style="margin-top: 6px; font-size: 12px; color: #7dff8a;">${this.loginNote}</div>` : ''}
             ${session.jobs > 0 ? `<div style="margin-top: 6px; font-size: 11px; color: #999;">THIS SESSION: ${session.jobs} job${session.jobs > 1 ? 's' : ''}
               · ${formatMoney(session.earned)} · ${session.perfects} perfect passes${session.achievements ? ` · ${session.achievements} achievement${session.achievements > 1 ? 's' : ''}` : ''}${session.collectibles ? ` · ${session.collectibles} find${session.collectibles > 1 ? 's' : ''}` : ''}</div>` : ''}
@@ -892,13 +1202,14 @@ export class JobSelect {
           </div>
           <div data-pane="modes" style="display: ${this.tab === 'modes' ? 'block' : 'none'};">${this.modesHTML(totalStars, records)}</div>
           <div data-pane="contracts" style="display: ${this.tab === 'contracts' ? 'block' : 'none'};">
+          ${this.grandHTML(rank.index, unlockAll, stats.jobs)}
           <div style="display: flex; justify-content: center; margin-bottom: 20px;">
             <canvas id="us-map-canvas" width="600" height="320" style="
               background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06);
-              border-radius: 8px;
+              border-radius: 8px; max-width: 100%; height: auto;
             "></canvas>
           </div>
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px;">
       `;
 
       for (const job of JOBS) {
@@ -927,13 +1238,14 @@ export class JobSelect {
             <div style="font-size: 12px; color: #888; line-height: 1.6; margin-bottom: 12px;">
               ${job.description}
             </div>
-            ${unlocked && records[job.id] ? this.masteryHTML(job.id) : ''}
+            ${unlocked && records[job.id] && stats.jobs >= META_UNLOCK_JOBS ? this.variantsHTML(job.id) : ''}
             <div style="display: flex; gap: 16px; font-size: 11px; color: #666; flex-wrap: wrap;">
-              <div><span style="color: #aaa;">${job.trackLength}</span> track</div>
+              <div><span style="color: #aaa;">${feet(parseFloat(job.trackLength))}</span> track</div>
               <div><span style="color: #aaa;">${job.sections}</span> sections</div>
               <div>pays up to <span style="color: #44cc44;">${formatMoney(jobPay(job.basePay, 5))}</span></div>
               ${status}
             </div>
+            ${unlocked ? this.watchHTML(job.id) : ''}
           </div>
         `;
       }
@@ -944,52 +1256,51 @@ export class JobSelect {
       this.overlay.innerHTML = html;
       this.overlay.style.display = 'flex';
 
-      // Bind click handlers (locked contracts can't be taken)
+      // Bind click handlers. Picking any job goes through this.pick(), which
+      // plays the click and fades the screen out before the job is built.
+      // Locked contracts can't be taken (a soft "error" sound says so).
       const cards = this.overlay.querySelectorAll('.job-card');
       cards.forEach((card) => {
         card.addEventListener('click', () => {
-          if (card.getAttribute('data-locked') === 'yes') return;
+          if (card.getAttribute('data-locked') === 'yes') { uiSound('error'); return; }
           const jobId = card.getAttribute('data-job');
-          const job = JOBS.find(j => j.id === jobId)!;
-          this.overlay.style.display = 'none';
-          resolve(job);
+          this.pick(JOBS.find(j => j.id === jobId)!, resolve);
         });
       });
 
       // Mastery variants (Storm / Hard) — don't also trigger the card
-      this.overlay.querySelectorAll<HTMLButtonElement>('[data-variant]').forEach((b) => b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const base = JOBS.find((j) => j.id === b.dataset.jobId)!;
-        const job: JobDefinition = b.dataset.variant === 'storm'
-          ? { ...base, name: `${base.name} · Storm`, forceWeather: 0.85 }
-          : { ...base, name: `${base.name} · Hard`, defectSeverity: base.defectSeverity * 1.25, basePay: Math.round(base.basePay * 1.3) };
-        this.overlay.style.display = 'none';
-        resolve(job);
+      this.bindVariants(resolve);
+      // The three header chips: Money → Shop, Stars → contracts, Career → career page
+      this.overlay.querySelectorAll<HTMLButtonElement>('[data-goto]').forEach((b) => b.addEventListener('click', () => {
+        uiSound('tab');
+        if (b.dataset.goto === 'career') { this.renderCareer(resolve); return; }
+        this.tab = b.dataset.goto as typeof this.tab;
+        this.render(resolve);
       }));
-      this.overlay.querySelectorAll<HTMLElement>('[data-stop]').forEach((el) => el.addEventListener('click', (e) => e.stopPropagation()));
+      this.overlay.querySelector('[data-fullscreen]')?.addEventListener('click', () => { void toggleFullscreen(); });
       // Seasonal event route
-      this.overlay.querySelector('[data-mode="event"]')?.addEventListener('click', () => {
-        this.overlay.style.display = 'none';
-        resolve(JobSelect.eventJob(totalStars));
-      });
+      this.overlay.querySelector('[data-mode="event"]')?.addEventListener('click', () => this.pick(JobSelect.eventJob(totalStars), resolve));
+      // Quick shift (3 sections, no random events) and the Grand Contract
+      this.overlay.querySelector('[data-mode="quick"]')?.addEventListener('click', () => this.pick(JobSelect.quickShiftJob(totalStars), resolve));
+      this.overlay.querySelector('[data-mode="grand"]')?.addEventListener('click', () => this.pick(JobSelect.grandJob(), resolve));
       // Route codes: play a friend's random route
       const codeInput = this.overlay.querySelector<HTMLInputElement>('[data-code-input]');
       codeInput?.addEventListener('click', (e) => e.stopPropagation());
       this.overlay.querySelector('[data-code-go]')?.addEventListener('click', (e) => {
         e.stopPropagation();
         const parsed = parseRouteCode(codeInput?.value ?? '');
-        if (!parsed) { if (codeInput) { codeInput.value = ''; codeInput.placeholder = 'Not a route code (RG-…)'; } return; }
+        if (!parsed) {
+          uiSound('error');
+          if (codeInput) { codeInput.value = ''; codeInput.placeholder = 'Not a route code (RG-…)'; }
+          return;
+        }
         const job = JobSelect.routeToJob(generateRoute(parsed.seed, totalStars));
         job.modifiers = parsed.mods;
         job.code = routeCode(parsed.seed, parsed.mods);
-        this.overlay.style.display = 'none';
-        resolve(job);
+        this.pick(job, resolve);
       });
       // Daily contract / random route / career page
-      this.overlay.querySelector('[data-mode="daily"]')?.addEventListener('click', () => {
-        this.overlay.style.display = 'none';
-        resolve(JobSelect.routeToJob(dailyRoute()));
-      });
+      this.overlay.querySelector('[data-mode="daily"]')?.addEventListener('click', () => this.pick(JobSelect.routeToJob(dailyRoute()), resolve));
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-mod]').forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation();
         const id = b.dataset.mod as ModifierId;
@@ -1002,16 +1313,17 @@ export class JobSelect {
         job.id = `weekly-${w.week}`;
         job.name = `Weekly Challenge — ${job.name}`;
         job.modifiers = w.modifiers;
-        this.overlay.style.display = 'none';
-        resolve(job);
+        this.pick(job, resolve);
       });
+      // Shop: crew and machines (purchase sound, or "error" when you can't afford it)
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-hire]').forEach((b) => b.addEventListener('click', () => {
         const id = b.dataset.hire as CrewId;
         const c = loadCareer();
         const d = loadDepot();
-        if (d.crew.includes(id) || c.money < CREW[id].cost) return;
+        if (d.crew.includes(id) || c.money < CREW[id].cost) { uiSound('error'); return; }
         c.money -= CREW[id].cost; saveCareer(c);
         d.crew.push(id); saveDepot(d);
+        uiSound('purchase');
         this.render(resolve);
       }));
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-machine]').forEach((b) => b.addEventListener('click', () => {
@@ -1019,44 +1331,40 @@ export class JobSelect {
         const c = loadCareer();
         const d = loadDepot();
         if (!d.machines.includes(id)) {
-          if (c.money < MACHINES[id].cost) return;
+          if (c.money < MACHINES[id].cost) { uiSound('error'); return; }
           c.money -= MACHINES[id].cost; saveCareer(c);
           d.machines.push(id);
+          uiSound('purchase');
+        } else {
+          uiSound('click'); // already owned: just put it in service
         }
         d.active = id; saveDepot(d);
         this.render(resolve);
       }));
       this.overlay.querySelector('[data-mode="random"]')?.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('[data-reroll]') || (e.target as HTMLElement).closest('[data-mod]')) return;
-        this.overlay.style.display = 'none';
+        const t = e.target as HTMLElement;
+        if (t.closest('[data-reroll]') || t.closest('[data-mod]') || t.closest('[data-code-input]')) return;
         const job = JobSelect.routeToJob(generateRoute(this.randomSeed, totalStars));
         job.modifiers = [...this.selectedMods];
         job.code = routeCode(this.randomSeed, this.selectedMods);
-        resolve(job);
+        this.pick(job, resolve);
       });
-      this.overlay.querySelector('[data-mode="longhaul"]')?.addEventListener('click', () => {
-        this.overlay.style.display = 'none';
-        resolve(JobSelect.longHaulJob(totalStars));
-      });
+      this.overlay.querySelector('[data-mode="longhaul"]')?.addEventListener('click', () => this.pick(JobSelect.longHaulJob(totalStars), resolve));
       this.overlay.querySelector('[data-reroll]')?.addEventListener('click', () => {
         this.randomSeed = Math.floor(Math.random() * 1e9);
         this.render(resolve);
       });
       this.overlay.querySelector('[data-career]')?.addEventListener('click', () => this.renderCareer(resolve));
       this.overlay.querySelectorAll<HTMLButtonElement>('#job-tabs [data-tab]').forEach((b) => b.addEventListener('click', () => {
+        uiSound('tab');
         if (b.dataset.tab === 'career') { this.renderCareer(resolve); return; }
         this.tab = b.dataset.tab as typeof this.tab;
         this.render(resolve);
       }));
       this.overlay.querySelector('[data-upnext]')?.addEventListener('click', () => {
-        if (!this.upNext) return;
-        this.overlay.style.display = 'none';
-        resolve(this.upNext);
+        if (this.upNext) this.pick(this.upNext, resolve);
       });
-      this.overlay.querySelector('[data-practice]')?.addEventListener('click', () => {
-        this.overlay.style.display = 'none';
-        resolve(PRACTICE_JOB);
-      });
+      this.overlay.querySelector('[data-practice]')?.addEventListener('click', () => this.pick(PRACTICE_JOB, resolve));
       this.overlay.querySelector('[data-settings]')?.addEventListener('click', () => this.onOpenSettings?.());
 
       // Upgrade purchases: spend money, save, redraw the screen
@@ -1065,8 +1373,11 @@ export class JobSelect {
           const id = btn.getAttribute('data-upgrade') as UpgradeId;
           const result = buyUpgrade(loadCareer(), id);
           if (result.bought) {
+            uiSound('purchase');
             saveCareer(result.state);
             this.render(resolve);
+          } else {
+            uiSound('error'); // can't afford it yet
           }
         });
       });

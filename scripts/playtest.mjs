@@ -18,6 +18,20 @@
  *
  * Results go to the console and to playtest/report.json. Uses the same
  * headless Chromium as `npm run visual`.
+ *
+ * BALANCE GATE (--gate, or `npm run playtest:gate`):
+ *   Each job is checked against the target bands for its difficulty (see
+ *   BANDS below): how long it took, average passes per section, job stars,
+ *   whether the route got better (RQI after > before) and missed trains.
+ *   Every band a job misses is printed, and the script exits with code 1,
+ *   so a tuning change in src/game/rules.ts that breaks the balance fails.
+ *
+ *   npm run playtest:gate                           all 7 jobs, 8x speed
+ *   npm run playtest -- --jobs 1 --speed 8 --gate   just one job
+ *
+ * Other options: --limit <s> (give up after this much game time, default 1200),
+ * --speed <n> (game runs n times faster), env PT_PORT / PT_OUT (port and
+ * report file name, so several runs can go side by side).
  */
 
 import { createServer } from 'vite';
@@ -31,17 +45,71 @@ const arg = (name, def) => {
 };
 const FIRST = process.argv.includes('--first');
 const SKILL = Number(arg('--skill', '0.8'));
+/** The bot uses the driving assists (cruise to next, back up for another pass); --no-assists to drive by hand */
+const ASSISTS_ON = !process.argv.includes('--no-assists');
+/** Play in "linked stones" mode (one set of keys for both rails); default is the independent 8-key mode */
+const LINKED = process.argv.includes('--linked');
 const JOB_IDS = arg('--jobs', FIRST ? '0' : '0,1,2,3').split(',').map(Number);
 /** Game runs this many times faster than real time (dt is scaled) */
 const SPEED = Number(arg('--speed', '2'));
+/** Fail (exit code 1) when a job lands outside its target bands */
+const GATE = process.argv.includes('--gate');
+
+/**
+ * Target bands per difficulty, for a decent player (skill 0.8). All times are
+ * seconds of game time. Harder jobs are longer (more sections) and need a
+ * few more passes, but every job should be finishable well inside the limit,
+ * improve the route, and not drown the player in missed trains.
+ *
+ *   minutes   [min, max] job time
+ *   passes    [min, max] average grinding passes per section
+ *   minStars  lowest acceptable job stars (1-5)
+ *   maxMissed most revenue trains that may be delayed
+ *   (and always: RQI after the job must be higher than before)
+ */
+const BANDS = {
+  // The very first job (--first): guided, forgiving, shorter is fine (the
+  // bot skips the lesson cards, so a real first-timer takes a few minutes more)
+  Tutorial: { minutes: [2, 10], passes: [1.0, 2.5], minStars: 2, maxMissed: 1 },
+  // (First drafts were Easy 6–10 min, Medium 8–14, Hard ≤3.5 passes and
+  // Expert ≤22 min; widened after round-4 tuning: a 14-section Easy job in
+  // 5 minutes is fine, Marias Pass is an 18-section Medium job, Clearing
+  // Yard's tight curves add gauge-face work (harder rail, as intended), and
+  // the 21–22-section Expert routes run about a minute a section; the Coast
+  // Sub, the hardest route, needs ~4–4.6 passes a section.)
+  Easy:     { minutes: [4, 10], passes: [1.5, 2.5], minStars: 2, maxMissed: 1 },
+  Medium:   { minutes: [7, 15], passes: [1.5, 3.0], minStars: 2, maxMissed: 1 },
+  Hard:     { minutes: [9, 17], passes: [1.7, 4.0], minStars: 2, maxMissed: 2 },
+  Expert:   { minutes: [11, 24], passes: [1.8, 4.7], minStars: 2, maxMissed: 2 },
+};
+
+/** Which bands a summarised job misses (empty list = it passes the gate) */
+function checkBands(sum) {
+  const band = BANDS[sum.difficulty] ?? BANDS.Medium;
+  const r = sum.result || {};
+  const fails = [];
+  if (r.timedOut) {
+    fails.push(`timed out: ${r.done}/${r.of} sections in ${r.time} s`);
+    return fails;
+  }
+  const mins = r.time / 60;
+  if (mins < band.minutes[0] || mins > band.minutes[1])
+    fails.push(`time ${mins.toFixed(1)} min outside ${band.minutes[0]}–${band.minutes[1]} min`);
+  if (sum.avgPasses < band.passes[0] || sum.avgPasses > band.passes[1])
+    fails.push(`passes ${sum.avgPasses} outside ${band.passes[0]}–${band.passes[1]}`);
+  if (r.stars < band.minStars) fails.push(`stars ${r.stars} below ${band.minStars}`);
+  if (!(r.rqiAfter > r.rqiBefore)) fails.push(`RQI did not improve (${r.rqiBefore} → ${r.rqiAfter})`);
+  if (r.missedTrains > band.maxMissed) fails.push(`missed trains ${r.missedTrains} above ${band.maxMissed}`);
+  return fails;
+}
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1')), '..');
 const outDir = path.join(root, 'playtest');
 fs.mkdirSync(outDir, { recursive: true });
 
-const server = await createServer({ root, server: { port: 5198, strictPort: true, hmr: false }, logLevel: 'error' });
+const server = await createServer({ root, server: { port: Number(process.env.PT_PORT || 5198), strictPort: true, hmr: false }, logLevel: 'error' });
 await server.listen();
-const url = 'http://localhost:5198/project-rail-grinder/?unlock';
+const url = `http://localhost:${Number(process.env.PT_PORT || 5198)}/project-rail-grinder/?unlock`;
 
 const browser = await chromium.launch({
   headless: true,
@@ -53,17 +121,21 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
 
 /** Runs inside the page: install the bot and the loggers, play one job, return the log */
-async function playJob({ jobIndex, first, skill, speed, limit }) {
+async function playJob({ jobIndex, first, skill, speed, limit, assists, linked }) {
+  const ASSISTS = assists;
   const g = window.game;
   const { JOBS } = await import('/project-rail-grinder/src/ui/JobSelect.ts');
   const meta = await import('/project-rail-grinder/src/game/meta.ts');
   const { stoneGrindX } = await import('/project-rail-grinder/src/game/rules.ts');
   const { CHATTER_PRESSURE } = await import('/project-rail-grinder/src/game/defects.ts');
+  const { updateSettings } = await import('/project-rail-grinder/src/core/settings.ts');
+  // Independent controls (an experienced player) unless --linked
+  updateSettings({ linkedStones: !!linked });
   const job = JOBS[jobIndex];
   // A player who has done a few jobs: every job event is switched on
   if (!first) { const s = meta.loadStats(); s.jobs = Math.max(s.jobs, 4); meta.saveStats(s); }
 
-  const log = { job: job.name, popups: [], sections: [], events: [], trace: [], stuck: 0 };
+  const log = { job: job.name, difficulty: first ? 'Tutorial' : job.difficulty, popups: [], sections: [], events: [], trace: [], stuck: 0 };
   const now = () => +g.playTime.toFixed(1);
   const wrap = (obj, name, kind, text) => {
     const orig = obj[name].bind(obj);
@@ -101,12 +173,19 @@ async function playJob({ jobIndex, first, skill, speed, limit }) {
   let mode = 'approach';
   let lastTrace = -9; let lastPos = 0, stillFor = 0, idleSince = -1, idle = 0;
   const secStart = [];
+  /** The section the last pass was in (to use "back up for another pass" on it) */
+  let lastPassSec = -1;
+  /** Don't ask for an assist again before this playTime (it may have said no) */
+  let assistAfter = 0;
+  /** Second half of a W double-tap, sent on the next frame */
+  let secondTap = false;
 
   let frames = 0;
   const brain = () => {
     frames++;
     if (!g.gameStarted || g.jobComplete || g.inspectionPass || g.isPaused) return;
     keys.clear();
+    if (secondTap) { taps.add('w'); secondTap = false; return; }
     const t = g.track, pos = g.grinderPosition, v = g.grinderSpeed;
     const SEC = 20;
     const secAt = (d) => t.getSectionIndex(d);
@@ -141,6 +220,14 @@ async function playJob({ jobIndex, first, skill, speed, limit }) {
       if (drive(want, 6) && Math.abs(v) < 0.5) keys.add('x');
       return;
     }
+    // The autopilot (cruise / back up) is driving: leave it to it
+    if (g.grinding.autopilot) return;
+    // Machine fault (stuck arm, hot motor): stop and hold Z to repair it
+    if (g.session.fault?.active && !g.isGrinding) {
+      if (Math.abs(v) > 0.1) { keys.add(v > 0 ? 's' : 'w'); return; }
+      keys.add('z');
+      return;
+    }
     // Worn stones: stop and change
     if (g.features.wearAndHold && g.stoneLife < 22 && !g.isGrinding) {
       if (Math.abs(v) > 0.1) { keys.add(v > 0 ? 's' : 'w'); return; }
@@ -164,17 +251,42 @@ async function playJob({ jobIndex, first, skill, speed, limit }) {
     if (target < 0) return;
     locked = target;
     if (secStart[target] === undefined) secStart[target] = g.playTime;
-    const crew = ev.includes('WORK CREW');
-    const cap = crew ? 2.6 : 30;
+    // Work crews: under the crew limit (with a margin) while the consist is
+    // in or about to reach a work zone, full speed elsewhere (like a decent driver)
+    let cap = 30;
+    for (const c of g.world.crews?.crews ?? []) {
+      const dir = Math.sign(startOf(target) - pos) || 1;
+      const front = dir > 0 ? pos + 76 : pos - 50, rear = dir > 0 ? pos - 50 : pos + 76;
+      const from = c.dist - 12, to = c.dist + 12;
+      if (dir > 0 ? rear > to : rear < from) continue; // already past it
+      const until = dir > 0 ? from - front : front - to;
+      cap = Math.min(cap, until <= 0 ? 3.0 : Math.sqrt(9 + 2 * 4 * until));
+    }
 
     // Passes: drive to the section start, then grind one full pass through it
     // (lifting only to cool), and repeat until the section is finished.
     const start = startOf(target), end = start + SEC;
-    if (mode === 'pass' && (pos >= end - 0.05 || cur !== target)) mode = 'approach';
+    if (mode === 'pass' && (pos >= end - 0.05 || cur !== target)) { mode = 'approach'; lastPassSec = target; }
     if (mode === 'approach') {
       if (g.isGrinding) return; // SPACE released this frame
       if (idleSince < 0) idleSince = g.playTime;
-      if (drive(start + 0.6, cap) && Math.abs(v) < 0.3) mode = 'pass';
+      // "There" means the game agrees the stones are in the target section
+      // (the old bot could stop 0.1 m short: drive() said "arrived" but the
+      // game still said "previous section", and it flipped between approach
+      // and pass forever with no keys held)
+      const there = cur === target && pos < start + 3;
+      if (there && Math.abs(v) < 0.3) { mode = 'pass'; return; }
+      // Use the game's driving assists, like a player would
+      if (ASSISTS && !there && Math.abs(v) < 0.5 && g.playTime >= assistAfter) {
+        assistAfter = g.playTime + 3;
+        if (target === lastPassSec && pos > start) { taps.add('backspace'); return; }
+        let next = -1;
+        for (let s = 0; s < g.sectionCount; s++) if (!g.segmentCompleted[s] && startOf(s) + 0.6 > pos + 0.3) { next = s; break; }
+        if (next === target && start > pos + 10) { taps.add('w'); secondTap = true; return; }
+      }
+      const arrived = drive(start + 1.0, cap);
+      // Arrived by drive()'s measure but not in the section yet: creep in
+      if (arrived && !there && Math.abs(v) < 0.6) keys.add(pos < start + 0.3 ? 'w' : 's');
       return;
     }
     if (idleSince >= 0) { idle += g.playTime - idleSince; idleSince = -1; }
@@ -204,7 +316,14 @@ async function playJob({ jobIndex, first, skill, speed, limit }) {
     // Heat: lift at 74%, back down at 45%
     if (g.stoneHeat > 74) cooling = true;
     if (g.stoneHeat < 45) cooling = false;
-    if (allDone || cooling) {
+    // Lift the stones over a switch (they'd strike the points and frog)
+    const hz = g.world.hazards;
+    const overSwitch = !!hz && (hz.onSwitch(pos) || hz.switchAhead(pos, 0.4));
+    // Nothing measurable left here but the section hasn't passed yet (it only
+    // checks while the stones are down): lower them, at no pressure, to let it
+    const settle = allDone && !cooling && !overSwitch && !g.segmentCompleted[target];
+    if (settle) { keys.add(' '); if (v < 1.8) keys.add('w'); }
+    else if (allDone || cooling || overSwitch) {
       // Stones up, creep on through this stretch
       if (v < 1.8) keys.add('w');
     } else {
@@ -222,7 +341,9 @@ async function playJob({ jobIndex, first, skill, speed, limit }) {
   g.completeSegment = (i, acc) => {
     origComplete(i, acc);
     log.sections.push({ i, t: now(), took: +(g.playTime - (secStart[i] ?? 0)).toFixed(1),
-      passes: g.segmentPasses[i], stars: g.segmentStars[i] });
+      // (a section that passes partway through a pass counts that pass too:
+      // the game only counts a pass when the stones leave the section)
+      passes: g.segmentPasses[i] + (g.isGrinding ? 1 : 0), stars: g.segmentStars[i] });
   };
 
   // Wait for the results screen
@@ -260,6 +381,7 @@ function summarise(log) {
   const stars = log.sections.map((s) => s.stars);
   return {
     job: log.job,
+    difficulty: log.difficulty,
     result: log.result,
     sections: log.sections.length,
     avgSectionSeconds: +avg.toFixed(1),
@@ -282,8 +404,9 @@ try {
   await page.waitForSelector('#job-tabs', { state: 'visible' });
   for (const j of JOB_IDS) {
     console.log(`Playing job ${j}…`);
-    const log = await page.evaluate(playJob, { jobIndex: j, first: FIRST, skill: SKILL, speed: SPEED, limit: Number(arg("--limit", "1200")) });
+    const log = await page.evaluate(playJob, { jobIndex: j, first: FIRST, skill: SKILL, speed: SPEED, limit: Number(arg("--limit", "1200")), assists: ASSISTS_ON, linked: LINKED });
     const sum = summarise(log);
+    sum.gateFails = checkBands(sum);
     console.log(JSON.stringify(sum, null, 1));
     results.push({ summary: sum, log });
     // back to a clean menu for the next job
@@ -298,4 +421,21 @@ try {
   console.log(`Full log: ${path.join(outDir, process.env.PT_OUT || 'report.json')}`);
   await browser.close();
   await server.close();
+}
+
+// ---- Balance gate: one line per job, then fail the run if any band missed ----
+if (GATE) {
+  console.log('\nBALANCE GATE (skill ' + SKILL + ')');
+  let failed = results.length < JOB_IDS.length;
+  for (const { summary: s } of results) {
+    const r = s.result || {};
+    const line = r.timedOut ? 'TIMED OUT'
+      : `${(r.time / 60).toFixed(1)} min, ${r.stars}★ ${r.grade}, ${s.avgPasses} passes, RQI ${r.rqiBefore}→${r.rqiAfter}, missed ${r.missedTrains}`;
+    console.log(`  ${s.gateFails.length ? 'FAIL' : 'pass'}  [${s.difficulty}] ${s.job}: ${line}`);
+    for (const f of s.gateFails) console.log(`          - ${f}`);
+    if (s.gateFails.length) failed = true;
+  }
+  if (results.length < JOB_IDS.length) console.log('  FAIL  not every job finished playing (see errors above)');
+  console.log(failed ? 'GATE FAILED' : 'GATE PASSED');
+  process.exitCode = failed ? 1 : 0;
 }
