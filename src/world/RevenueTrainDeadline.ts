@@ -2,9 +2,12 @@
  * RevenueTrainDeadline - The "beat the train" pressure system.
  *
  * Cycle:
- *   1. Quiet period (30s) — no train scheduled.
- *   2. Dispatch schedules a revenue train 2-4 minutes out. A countdown appears
- *      and the train icon creeps along the track map toward the grinder.
+ *   1. Quiet period (30s) — the next train is already known: a dim marker
+ *      at the far end of the track map says when it will arrive, before its
+ *      countdown matters.
+ *   2. Dispatch schedules a revenue train 2-4 minutes out (longer on easier
+ *      contracts: see windowScale). A countdown appears and the train icon
+ *      creeps along the track map toward the grinder.
  *   3. At 30s remaining, a locomotive horn sounds.
  *   4. When the train arrives: if the player cleared at least one section since
  *      the countdown began, good. If not, the train was delayed — that's a
@@ -45,6 +48,13 @@ export class RevenueTrainDeadline {
 
   /** < 1: trains come sooner (heavy-traffic modifier) */
   pace = 1;
+  /**
+   * > 1: longer countdowns (set per job from its difficulty: Easy contracts
+   * get much longer windows, so a decent player can hardly miss a train)
+   */
+  windowScale = 1;
+  /** Length of the next countdown, picked when the quiet period starts (so the map can show it) */
+  private nextTotal = 0;
 
   /**
    * Ask dispatch to hold the revenue train: +seconds on the current countdown.
@@ -79,8 +89,10 @@ export class RevenueTrainDeadline {
   cancel(): void {
     this.active = false;
     this.timer = 0;
+    this.nextTotal = 0;
     this.bar.style.display = 'none';
     this.deps.trackMap.setRevenueTrainPosition(-1);
+    this.deps.trackMap.setScheduledTrain(-1);
   }
 
   /**
@@ -93,11 +105,16 @@ export class RevenueTrainDeadline {
 
     // ---- Quiet period: wait, then schedule a train ----
     if (!this.active) {
+      // Pick the next train's countdown now, so the map can show it coming
+      if (this.nextTotal <= 0) this.nextTotal = (MIN_WINDOW + Math.random() * WINDOW_RANGE) * this.windowScale;
       this.timer += dt;
       trackMap.setRevenueTrainPosition(-1);
+      trackMap.setScheduledTrain(Math.max(0, QUIET_PERIOD * this.pace - this.timer) + this.nextTotal);
       if (this.timer > QUIET_PERIOD * this.pace) {
         this.active = true;
-        this.total = MIN_WINDOW + Math.random() * WINDOW_RANGE;
+        this.total = this.nextTotal;
+        this.nextTotal = 0;
+        trackMap.setScheduledTrain(-1);
         this.timer = this.total;
         this.warned = false;
         this.sectionsAtStart = sectionsCompleted;

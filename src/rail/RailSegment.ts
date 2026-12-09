@@ -24,19 +24,19 @@ import { RailBatch } from './RailBatch';
 export const SEGMENT_LENGTH = 5;
 
 // Visual state colors
-const DAMAGED_COLOR = new THREE.Color(0x4a3122);      // rusty brown (reads clearly against ground steel)
+const DAMAGED_COLOR = new THREE.Color(0x5a3320);      // dull orange-brown rust (reads clearly against ground steel)
 const DAMAGED_EMISSIVE = new THREE.Color(0x331100);    // warm glow for damage
 const GRINDING_COLOR = new THREE.Color(0x887766);      // mid-transition warm gray
-const STEEL_COLOR = new THREE.Color(0xc8c8d0);         // bright polished steel
-const STEEL_EMISSIVE = new THREE.Color(0x0a0a10);      // subtle cool sheen
+const STEEL_COLOR = new THREE.Color(0xe2e6ee);         // bright polished steel
+const STEEL_EMISSIVE = new THREE.Color(0x3a4250);      // cool self-lit sheen: freshly ground steel reads bright from any angle
 const GRINDING_EMISSIVE = new THREE.Color(0x221100);
 const COMPLETE_FLASH = new THREE.Color(0xffffff);       // bright flash on completion
 const FLASH_TIME = 0.6;                                 // seconds the completion flash takes to fade
 
 // The polished running band: a thin bright strip along the top of the rail
 // where the wheels (and the grindstones) touch (drawn by RailBatch)
-const SHINE_BASE_GLOW = 0.5;
-const SHINE_EMISSIVE = new THREE.Color(0x9aa4b4);
+const SHINE_BASE_GLOW = 1.0;
+const SHINE_EMISSIVE = new THREE.Color(0xb4bed0);
 let grindMarkTexture: THREE.CanvasTexture | null = null;
 
 // Hot rail: freshly ground steel glows dull orange, then cools back to silver
@@ -95,8 +95,8 @@ export class RailSegment {
 
   // Current look (sent to the batch by commit())
   private color = DAMAGED_COLOR.clone();
-  private metalness = 0.4;
-  private roughness = 0.75;
+  private metalness = 0.15;   // rust is dull and rough
+  private roughness = 0.95;
   private emissive = DAMAGED_EMISSIVE.clone();
   private emissiveIntensity = 0;
   private shineEmissive = SHINE_EMISSIVE.clone();
@@ -196,7 +196,7 @@ export class RailSegment {
 
     // Running band fades in over the second half of the transition
     const band = Math.max(0, Math.min(1, (t - 0.35) / 0.65));
-    this.bandOpacity = band * 0.9;
+    this.bandOpacity = band;
 
     // Color: damaged → grinding → steel
     if (t < 0.5) {
@@ -204,15 +204,17 @@ export class RailSegment {
       this.color.copy(DAMAGED_COLOR).lerp(GRINDING_COLOR, s);
       this.baseEmissive.copy(DAMAGED_EMISSIVE).lerp(GRINDING_EMISSIVE, s);
       this.baseEmissiveIntensity = this._defectSeverity * 0.4 * (1 - s);
-      this.metalness = 0.4 + s * 0.2;
-      this.roughness = 0.75 - s * 0.15;
+      this.metalness = 0.15 + s * 0.45;
+      this.roughness = 0.95 - s * 0.35;
     } else {
       const s = (t - 0.5) / 0.5;
       this.color.copy(GRINDING_COLOR).lerp(STEEL_COLOR, s);
       this.baseEmissive.copy(GRINDING_EMISSIVE).lerp(STEEL_EMISSIVE, s);
-      this.baseEmissiveIntensity = s * 0.15;
-      this.metalness = 0.6 + s * 0.3;
-      this.roughness = 0.6 - s * 0.2;
+      this.baseEmissiveIntensity = s * 0.45;
+      // (Kept fairly low: with no reflections to show, very metallic surfaces
+      // render dark. The mirror look comes from the sheen in RailBatch instead.)
+      this.metalness = 0.6 - s * 0.25;
+      this.roughness = 0.6 - s * 0.35;
     }
     this.applyGlow();
   }

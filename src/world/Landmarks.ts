@@ -134,6 +134,9 @@ export class Landmarks {
   private mat = {
     white: new THREE.MeshStandardMaterial({ color: 0xe8e4dc, roughness: 0.8 }),
     concrete: new THREE.MeshStandardMaterial({ color: 0xb8b2a6, roughness: 0.95 }),
+    // Grain-elevator concrete: a warmer, weathered tone and dark rain streaks
+    weathered: new THREE.MeshStandardMaterial({ color: 0xa89c88, roughness: 1 }),
+    stain: new THREE.MeshStandardMaterial({ color: 0x847a6a, roughness: 1 }),
     darkMetal: new THREE.MeshStandardMaterial({ color: 0x3a3c40, metalness: 0.5, roughness: 0.6 }),
     galvanized: new THREE.MeshStandardMaterial({ color: 0x9aa0a6, metalness: 0.6, roughness: 0.45 }),
     wood: new THREE.MeshStandardMaterial({ color: 0x6b4a2e, roughness: 0.9 }),
@@ -186,8 +189,10 @@ export class Landmarks {
       case 'appalachia': this.buildAppalachia(); break;
     }
     this.buildCrossings();
+    if (region === 'city') this.buildStreetLamps();
     this.bake();
     this.bakeMovingParts();
+    this.buildLightPools();
     // The moving parts (gates, lamps, blades) share materials with the baked
     // parts, which receive shadows. Make them match: three.js compiles a
     // material once per receive-shadow setting, and objects that disagree
@@ -306,18 +311,43 @@ export class Landmarks {
   private buildPrairie(): void {
     const m = this.mat;
 
-    // Grain elevator: a row of tall concrete silos with a headhouse on top
-    const elev = this.placeAt(0.38, 24);
-    for (let i = 0; i < 4; i++) {
-      this.cyl(elev, 2.3, 2.3, 17, m.concrete, 0, 8.5, -6 + i * 4.4, 20);
-      this.cyl(elev, 0.4, 2.3, 1.2, m.concrete, 0, 17.6, -6 + i * 4.4, 20);
+    // Grain elevator: two rows of fat, round concrete bins (wider than they are
+    // tall, so it reads as a farm co-op, not a skyscraper), a taller boxy
+    // headhouse with a gabled roof, a leg/spout down to the track side, and a
+    // low tin loading shed. Weathered: the bins alternate two concrete tones
+    // and have darker rain-stained bands near the top.
+    const elev = this.placeAt(0.38, 26);
+    const binR = 2.6, binH = 13.5;
+    for (let row = 0; row < 2; row++) {
+      for (let i = 0; i < 4; i++) {
+        const x = 1.2 + row * (binR * 2 - 0.2), z = -8 + i * (binR * 2 - 0.2);
+        const tone = (i + row) % 2 === 0 ? m.weathered : m.concrete;
+        this.cyl(elev, binR, binR, binH, tone, x, binH / 2, z, 16);
+        this.cyl(elev, binR + 0.02, binR + 0.02, 1.6, m.stain, x, binH - 1.6, z, 16); // streaky band
+        this.cyl(elev, 0.6, binR, 1.0, tone, x, binH + 0.5, z, 16);                  // shallow cone roof
+      }
     }
-    this.box(elev, 5, 7, 6, m.concrete, 0, 20, 0.6);     // headhouse
-    this.box(elev, 5.2, 0.4, 6.2, m.darkMetal, 0, 23.7, 0.6);
-    this.box(elev, 6, 3, 8, m.galvanized, -5, 1.5, 0.6); // loading shed
-    this.box(elev, 0.4, 14, 0.4, m.galvanized, -2.6, 13, 5); // spout pipe
+    // Gallery along the top of the bins (the conveyor that fills them)
+    this.box(elev, 1.6, 1.4, 20, m.galvanized, 3.7, binH + 1.4, -0.3);
+    // Headhouse: tall box on the near end, with a pitched roof
+    this.box(elev, 6, 9, 6, m.weathered, 3.7, binH + 1 + 2.5, -12);
+    this.box(elev, 6.3, 0.35, 6.3, m.darkMetal, 3.7, binH + 7.2, -12);
+    const roofA = this.box(elev, 3.4, 0.25, 6.4, m.roof, 2.3, binH + 8.1, -12);
+    roofA.rotation.z = 0.5;
+    const roofB = this.box(elev, 3.4, 0.25, 6.4, m.roof, 5.1, binH + 8.1, -12);
+    roofB.rotation.z = -0.5;
+    // Lettering board on the headhouse (a pale painted panel)
+    this.box(elev, 0.1, 1.4, 4.2, m.white, 0.65, binH + 4.5, -12);
+    // Leg and spout pipe down to the loading track
+    this.box(elev, 0.8, binH + 7, 0.8, m.galvanized, 0.2, (binH + 7) / 2, -15.5);
+    const spout = this.box(elev, 0.3, 9, 0.3, m.galvanized, -2.3, binH - 2, -15.5);
+    spout.rotation.z = -0.55;
+    // Loading shed (tin) and a scale house
+    this.box(elev, 6, 3.4, 9, m.galvanized, -4.5, 1.7, 4);
+    this.box(elev, 6.4, 0.2, 9.4, m.roof, -4.5, 3.5, 4);
+    this.box(elev, 3, 2.6, 3, m.white, -4, 1.3, -15);
     this.bakeGroup(elev);
-    this.block(elev, 14);
+    this.block(elev, 18);
 
     // Farm windmill: lattice tower, spinning wheel and tail vane
     const mill = this.placeAt(0.62, -20);
@@ -801,6 +831,9 @@ export class Landmarks {
         a.add(pivot);
         crossing.gates.push({ pivot, upSign: -mast.armDir });
       }
+      // A street lamp on each corner of the crossing (they light the road at night)
+      this.lamp(s, -7.5, -5.5, 1);
+      this.lamp(s, 12.5, 5.5, -1);
 
       // A car that drives back and forth along the road (waiting at the gates)
       this.buildCar(crossing.car);
@@ -812,6 +845,77 @@ export class Landmarks {
       this.group.add(a);
     }
   }
+
+  // ------------------------------------------------------------------
+  // Street lamps and the warm pools of light under them
+  // ------------------------------------------------------------------
+
+  /** Ground spots (world x, z) and radii of the lamp light pools */
+  private pools: { x: number; z: number; r: number }[] = [];
+  private poolMat: THREE.MeshBasicMaterial | null = null;
+
+  /**
+   * A sodium street lamp: a pole with an arm and a glowing head.
+   * @param dir - which way (local x) the arm reaches: toward the track/road
+   */
+  private lamp(g: THREE.Object3D, x: number, z: number, dir: number): void {
+    const m = this.mat;
+    this.cyl(g, 0.07, 0.1, 6.2, m.darkMetal, x, 3.1, z, 6);
+    this.box(g, 1.6, 0.08, 0.08, m.darkMetal, x + dir * 0.75, 6.1, z);
+    this.box(g, 0.5, 0.12, 0.25, m.lampWarm, x + dir * 1.45, 6.0, z);
+    // Where its light lands (worked out in world space now, before the bake)
+    g.updateMatrixWorld(true);
+    const spot = new THREE.Vector3(x + dir * 1.45, 0, z).applyMatrix4(g.matrixWorld);
+    this.pools.push({ x: spot.x, z: spot.z, r: 6.5 });
+  }
+
+  /** City: a line of street lamps beside the track (left side, clear of the ditch) */
+  private buildStreetLamps(): void {
+    const len = this.track.totalLength;
+    for (let d = 30; d < len - 10; d += 42) {
+      const g = this.placeAtDist(d, -10);
+      if (this.onRoad(g.position.x, g.position.z, 3) || this.blocks(g.position.x, g.position.z)) continue;
+      this.lamp(g, 0, 0, 1);
+      this.bakeGroup(g);
+    }
+  }
+
+  /**
+   * Soft warm circles of light on the ground under every lamp: one
+   * instanced, additive draw that fades in with the dark. (Cheaper than real
+   * lights, which would make every material in the scene more expensive.)
+   */
+  private buildLightPools(): void {
+    if (!this.pools.length || typeof document === 'undefined') return;
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const grd = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grd.addColorStop(0, 'rgba(255,255,255,1)');
+    grd.addColorStop(0.45, 'rgba(255,255,255,0.45)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grd;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    this.poolMat = new THREE.MeshBasicMaterial({
+      map: tex, color: 0xffa850, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
+    });
+    const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    const inst = new THREE.InstancedMesh(geo, this.poolMat, this.pools.length);
+    const mx = new THREE.Matrix4();
+    this.pools.forEach((p, i) => {
+      inst.setMatrixAt(i, mx.makeScale(p.r * 2, 1, p.r * 2).setPosition(p.x, GROUND_Y + 0.07, p.z));
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();
+    inst.renderOrder = 2;
+    inst.visible = false;
+    this.group.add(inst);
+    this.poolMesh = inst;
+  }
+  private poolMesh: THREE.InstancedMesh | null = null;
 
   private buildCar(g: THREE.Group): void {
     const colours = [0x2a5aa8, 0xa82a2a, 0xe0e0e0, 0x2a2a2a, 0x3a7a4a];
@@ -890,6 +994,10 @@ export class Landmarks {
 
     // Lamps, windows and the lighthouse come alive at night
     this.mat.lampWarm.emissiveIntensity = darkness * 2.2;
+    if (this.poolMat && this.poolMesh) {
+      this.poolMat.opacity = THREE.MathUtils.smoothstep(darkness, 0.25, 0.85) * 0.5;
+      this.poolMesh.visible = this.poolMat.opacity > 0.01;
+    }
     if (this.mat.windows) this.mat.windows.emissiveIntensity = 0.05 + darkness * 1.4;
     if (this.beamMat) this.beamMat.opacity = THREE.MathUtils.smoothstep(darkness, 0.3, 0.8) * 0.12;
     for (const spin of this.beams) spin.visible = darkness > 0.3;

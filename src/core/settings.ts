@@ -40,6 +40,12 @@ export interface Settings {
   simpleProfile: boolean;
   /** Rebound keys: action → physical key (see core/keymap.ts) */
   keymap: Record<string, string>;
+  /**
+   * Linked stones: Q/E (angle) and A/D (pressure) move BOTH rails together,
+   * mirrored. The right rail's keys (U/O, J/L) still nudge that rail on its
+   * own. Off = the classic 8-key control, each rail set separately.
+   */
+  linkedStones: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -58,10 +64,22 @@ export const DEFAULT_SETTINGS: Settings = {
   hints: true,
   simpleProfile: false,
   keymap: {},
+  linkedStones: true,
 };
 
 const KEY = 'settings-v1';
-let current: Settings = { ...DEFAULT_SETTINGS, ...loadJSON<Partial<Settings>>(KEY, {}) };
+/**
+ * Load saved settings over the defaults. Linked stones is ON for new players,
+ * but someone who already has saved settings from before it existed keeps
+ * the independent controls they learned.
+ */
+function loadSettings(): Settings {
+  const saved = loadJSON<Partial<Settings> | null>(KEY, null);
+  if (!saved) return { ...DEFAULT_SETTINGS };
+  return { ...DEFAULT_SETTINGS, linkedStones: false, ...saved };
+}
+
+let current: Settings = loadSettings();
 const listeners: Array<(s: Settings) => void> = [];
 
 export function getSettings(): Readonly<Settings> {

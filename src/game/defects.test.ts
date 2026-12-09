@@ -51,3 +51,37 @@ describe('defect shapes need different techniques', () => {
     for (const info of Object.values(DEFECT_KINDS)) { expect(info.name.length).toBeGreaterThan(3); expect(info.tip.length).toBeGreaterThan(10); }
   });
 });
+
+describe('damage depth and reach', () => {
+  it('no damage beyond where a stone can reach (the edges of the head)', async () => {
+    const { edgeTaper, defectDepthAt, EDGE_FADE_TO } = await import('./defects');
+    expect(edgeTaper(0)).toBe(1);
+    expect(edgeTaper(-EDGE_FADE_TO)).toBe(0);
+    expect(edgeTaper(36)).toBe(0);
+    const gauge = defectPeaks('gaugeFace', seededRandom(1));
+    expect(defectDepthAt(-35, gauge, 1)).toBe(0);
+    expect(defectDepthAt(-29, gauge, 1)).toBeGreaterThan(0.1);
+  });
+
+  it('harder jobs are a little deeper, not much deeper; damage ramps up along a route', async () => {
+    const { defectDepthScale } = await import('./defects');
+    const easy = defectDepthScale(0.55, 0), expert = defectDepthScale(1.05, 0);
+    expect(expert).toBeGreaterThan(easy);
+    expect(expert / easy).toBeLessThan(1.5);
+    expect(defectDepthScale(0.7, 1)).toBeGreaterThan(defectDepthScale(0.7, 0));
+  });
+
+  it('only Hard and Expert sections mix in a second kind of damage', async () => {
+    const { mixedKindFor, extraWearHumps } = await import('./defects');
+    const r = seededRandom(9);
+    for (let i = 0; i < 50; i++) expect(mixedKindFor('wear', 0.7, r)).toBeNull();
+    let mixed = 0;
+    for (let i = 0; i < 200; i++) {
+      const k = mixedKindFor('headCheck', 1.0, r);
+      if (k) { mixed++; expect(k).not.toBe('headCheck'); expect(k).not.toBe('corrugation'); }
+    }
+    expect(mixed).toBeGreaterThan(40);
+    expect(extraWearHumps(0.55)).toBe(0);
+    expect(extraWearHumps(1.0)).toBe(1);
+  });
+});

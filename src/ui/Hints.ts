@@ -1,13 +1,17 @@
 /**
  * Hints - One short control tip at a time, for what matters right now.
  *
- * Each hint has a condition (checked every frame) and is shown in keyboard or
- * gamepad wording, whichever was used last. Once a hint has been shown
+ * Each hint has a condition (checked every frame) and is shown in keyboard,
+ * gamepad or touch-screen wording, whichever was used last. Once a hint has been shown
  * enough times it retires for good (saved), so experienced players stop
  * seeing it. Turn hints off in Settings.
  */
 
 import { loadJSON, saveJSON } from '../core/storage';
+import { keyFor } from './keyGlyphs';
+
+/** The player's key for an action, in bold (follows rebinding) */
+const k = (action: string) => `<b>${keyFor(action)}</b>`;
 
 export interface HintState {
   playing: boolean;
@@ -25,23 +29,31 @@ export interface HintState {
 interface HintDef {
   id: string;
   when: (s: HintState) => boolean;
-  keyboard: string;
+  /** Keyboard wording (a function, so it uses the keys bound right now) */
+  keyboard: () => string;
   gamepad: string;
+  /** Touch-screen wording (the on-screen sticks and buttons, ui/TouchControls.ts) */
+  touch: string;
   /** Retire after being shown this many times */
   limit: number;
 }
 
 const HINTS: HintDef[] = [
   { id: 'drive', limit: 2, when: (s) => !s.grinding && Math.abs(s.speed) < 0.2 && s.needsWork,
-    keyboard: 'Hold <b>W</b> to drive · <b>SPACE</b> to lower the stones', gamepad: 'Hold <b>RT</b> to drive · <b>(A)</b> to lower the stones' },
+    keyboard: () => `Hold ${k('w')} to drive · ${k(' ')} to lower the stones`, gamepad: 'Hold <b>RT</b> to drive · <b>(A)</b> to lower the stones',
+    touch: 'Hold <b>▲</b> to drive · tap <b>GRIND</b> to lower the stones' },
   { id: 'aim', limit: 3, when: (s) => s.grinding && s.offTarget,
-    keyboard: 'Aim at the arrow: <b>Q / E</b> left stone, <b>U / O</b> right stone', gamepad: 'Aim at the arrow with the <b>left / right sticks</b>' },
+    keyboard: () => `Aim at the arrow: ${k('q')} / ${k('e')} left stone, ${k('u')} / ${k('o')} right stone`, gamepad: 'Aim at the arrow with the <b>left / right sticks</b>',
+    touch: 'Aim at the arrow: drag the <b>left / right sticks</b> sideways' },
   { id: 'heat', limit: 3, when: (s) => s.grinding && s.heat > 72,
-    keyboard: 'Stones are hot — ease off pressure: <b>A</b> (left) / <b>J</b> (right)', gamepad: 'Stones are hot — pull the <b>sticks down</b> to ease off pressure' },
+    keyboard: () => `Stones are hot — ease off pressure: ${k('a')} (left) / ${k('j')} (right)`, gamepad: 'Stones are hot — pull the <b>sticks down</b> to ease off pressure',
+    touch: 'Stones are hot — drag the <b>sticks down</b> to ease off pressure' },
   { id: 'corrugation', limit: 3, when: (s) => s.grinding && s.corrugationHeavy,
-    keyboard: 'Corrugation: lower pressure with <b>A</b> / <b>J</b>', gamepad: 'Corrugation: pull the <b>sticks down</b> for lighter pressure' },
+    keyboard: () => `Corrugation: lower pressure with ${k('a')} / ${k('j')}`, gamepad: 'Corrugation: pull the <b>sticks down</b> for lighter pressure',
+    touch: 'Corrugation: drag the <b>sticks down</b> for lighter pressure' },
   { id: 'fast', limit: 2, when: (s) => !s.grinding && s.fastTravelUseful,
-    keyboard: 'Hold <b>SHIFT</b> to fast-travel to the next job', gamepad: 'Hold <b>(B)</b> to fast-travel' },
+    keyboard: () => `Hold ${k('shift')} to fast-travel to the next section`, gamepad: 'Hold <b>(B)</b> to fast-travel',
+    touch: 'Hold <b>≫</b> to fast-travel' },
 ];
 
 const KEY = 'hints-seen-v1';
@@ -58,15 +70,13 @@ export class Hints {
   constructor() {
     this.el = document.createElement('div');
     this.el.id = 'control-hint';
-    this.el.style.cssText = `
-      position: absolute; left: 50%; bottom: 200px; transform: translateX(-50%); z-index: 16;
-      font-family: var(--ui-font, sans-serif); font-size: 12px; color: #eee; background: rgba(0,0,0,0.6);
-      border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; padding: 5px 14px; pointer-events: none;
-      opacity: 0; transition: opacity 0.3s; white-space: nowrap;`;
+    // Styled in index.html (#control-hint): it sits where the prompt bar is,
+    // and the prompt bar steps aside while a hint is showing (see `showing`)
+    this.el.className = 'ui-panel';
     document.body.appendChild(this.el);
   }
 
-  update(dt: number, s: HintState, device: 'keyboard' | 'gamepad'): void {
+  update(dt: number, s: HintState, device: 'keyboard' | 'gamepad' | 'touch'): void {
     if (!this.enabled || !s.playing) { this.hide(); return; }
     if (this.current) {
       this.shownFor += dt;
@@ -82,9 +92,12 @@ export class Hints {
     this.shownFor = 0;
     this.seen[next.id] = (this.seen[next.id] ?? 0) + 1;
     saveJSON(KEY, this.seen);
-    this.el.innerHTML = device === 'gamepad' ? next.gamepad : next.keyboard;
+    this.el.innerHTML = device === 'gamepad' ? next.gamepad : device === 'touch' ? next.touch : next.keyboard();
     this.el.style.opacity = '1';
   }
+
+  /** A hint is on screen right now (the prompt bar makes room for it) */
+  get showing(): boolean { return this.current !== null; }
 
   /** Hide straight away (pause, menus, cinematics) */
   hideNow(): void { this.hide(); this.cooldown = 2; }

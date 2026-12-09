@@ -119,11 +119,11 @@ const WEAR_TEMPLATES: DefectPeak[] = [
  * The humps for one 5 m stretch of one rail. Stretches in a section share
  * the kind but vary a little, like real damage.
  */
-export function defectPeaks(kind: DefectKind, random: () => number): DefectPeak[] {
+export function defectPeaks(kind: DefectKind, random: () => number, extraHumps = 0): DefectPeak[] {
   const jitter = (mm: number) => (random() - 0.5) * 2 * mm;
   switch (kind) {
     case 'wear': {
-      const n = 2 + Math.floor(random() * 3);
+      const n = Math.min(WEAR_TEMPLATES.length, 2 + Math.floor(random() * 3) + extraHumps);
       const shuffled = [...WEAR_TEMPLATES].sort(() => random() - 0.5);
       return shuffled.slice(0, n).map((p) => ({ ...p, cx: p.cx + jitter(1.5) }));
     }
@@ -143,4 +143,98 @@ export function defectPeaks(kind: DefectKind, random: () => number): DefectPeak[
     case 'flatCrown':
       return [{ cx: jitter(3), sigma: 13 + random() * 3, base: 0.12 + random() * 0.03 }];
   }
+}
+
+// ---------------------------------------------------------------------------
+// How deep the damage is, and where it can be
+// ---------------------------------------------------------------------------
+
+/**
+ * Damage fades out toward the very edges of the rail head. The stones can
+ * only reach about ±33 mm from the centre (±40° of tilt puts the contact at
+ * ±28 mm, plus half the contact patch), so damage further out could never be
+ * ground off. The play-test found sections that could never be finished,
+ * with a hump left at −35 mm that no setting could reach.
+ * 1 = full damage, 0 = none; a smooth fade between EDGE_FADE_FROM and EDGE_FADE_TO.
+ */
+export const EDGE_FADE_FROM = 28;
+export const EDGE_FADE_TO = 33;
+export function edgeTaper(x: number): number {
+  const a = Math.abs(x);
+  if (a <= EDGE_FADE_FROM) return 1;
+  if (a >= EDGE_FADE_TO) return 0;
+  const t = (a - EDGE_FADE_FROM) / (EDGE_FADE_TO - EDGE_FADE_FROM);
+  return 1 - t * t * (3 - 2 * t); // smoothstep: no kink at either end
+}
+
+/**
+ * How much metal sits above the target at lateral position `x` (mm), from
+ * a set of humps scaled by `scale`. With `random`, each point varies ±30%
+ * (rough, real-looking damage); without it, the humps are smooth.
+ */
+export function defectDepthAt(x: number, peaks: DefectPeak[], scale: number, random?: () => number): number {
+  let depth = 0;
+  for (const peak of peaks) {
+    const dx = x - peak.cx;
+    const variation = random ? 0.7 + random() * 0.6 : 1;
+    depth += peak.base * scale * Math.exp(-(dx * dx) / (2 * peak.sigma * peak.sigma)) * variation;
+  }
+  return depth * edgeTaper(x);
+}
+
+/**
+ * Overall depth of a section's damage, from the job's severity (Easy 0.55 …
+ * Expert ~1.05, times the route's condition) and how far along the route the
+ * section is (0 = first, 1 = last: damage ramps up along the route).
+ *
+ * Harder jobs are deeper, but only gently: the play-test found that depth
+ * growing in step with severity (the old `severity × 1.1`) made Expert jobs
+ * need 6–9 passes a section and time out. Hard and Expert get their
+ * difficulty from the KIND of damage instead: more humps, two kinds of
+ * damage in one section (see mixedKindFor), sharp curves and switches.
+ *
+ * The depth for each severity (then ×0.6 for the first section, rising to
+ * ×0.9 for the last; the ramp was ×0.6 → ×1.0, but the last sections of
+ * Expert routes then took 6–9 passes each):
+ *   severity 0.55 (Easy)   → 0.65   (was 0.61)
+ *   severity 0.7  (Medium) → 0.69   (was 0.77)
+ *   severity 0.9  (Hard)   → 0.74   (was 0.99)
+ *   severity 1.05 (Expert) → 0.78   (was 1.16)
+ */
+export function defectDepthScale(severity: number, along: number): number {
+  const depth = 0.65 + (severity - 0.55) * 0.25;
+  const ramp = 0.6 + 0.3 * Math.max(0, Math.min(1, along));
+  return ramp * depth;
+}
+
+/** From this job severity up, sections can carry a second kind of damage */
+export const MIXED_DAMAGE_FROM = 0.8;
+
+/**
+ * Harder rail, not more interruptions: on Hard and Expert jobs some sections
+ * carry a second, lighter kind of damage on top of their main one (e.g. head
+ * checks at the corner AND a flattened crown), so one stone setting won't do
+ * for the whole section. Returns null for a single-kind section.
+ * The chance grows with severity: ~22% at 0.85, ~45% at 1.0.
+ */
+export function mixedKindFor(main: DefectKind, severity: number, random: () => number): DefectKind | null {
+  if (severity < MIXED_DAMAGE_FROM) return null;
+  if (random() > (severity - 0.7) * 1.5) return null;
+  // Corrugation wants light pressure for the whole section, so it stays a main kind only
+  const options = (Object.keys(DEFECT_KINDS) as DefectKind[]).filter((k) => k !== main && k !== 'corrugation');
+  return options[Math.floor(random() * options.length)];
+}
+
+/**
+ * How deep the second kind of damage is, compared with the main kind
+ * (0.5 at first: mixed sections on Expert took the most passes of all)
+ */
+export const MIXED_DEPTH = 0.4;
+
+/**
+ * Extra humps for general wear on harder jobs (one more hump to sweep
+ * across): 0 below Hard, 1 from severity 0.8. Pass it to defectPeaks.
+ */
+export function extraWearHumps(severity: number): number {
+  return severity >= MIXED_DAMAGE_FROM ? 1 : 0;
 }

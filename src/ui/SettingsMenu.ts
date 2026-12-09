@@ -3,7 +3,8 @@
  * "how grinding works" guide. Opened from the pause menu, the job menu, or H.
  *
  *   SETTINGS     sound levels, graphics, accessibility, controls options
- *   CONTROLS     keyboard and gamepad reference
+ *   CONTROLS     rebinding, keyboard and gamepad reference (debug keys last)
+ *   GLOSSARY     the railroad words (shared list: ui/glossary.ts)
  *   HOW TO GRIND reading the profile, and the five kinds of damage
  *
  * Plain settings live in core/settings.ts. Graphics quality and the
@@ -14,6 +15,7 @@ import { exportSave, importSave } from '../core/storage';
 import { REBINDABLE, KEYMAP_PRESETS, keyLabel, boundKey } from '../core/keymap';
 import { getSettings, updateSettings, type Settings } from '../core/settings';
 import { DEFECT_KINDS } from '../game/defects';
+import { GLOSSARY } from './glossary';
 
 export interface SettingsHooks {
   getQuality(): string;
@@ -120,6 +122,7 @@ export class SettingsMenu {
       ${row('Game speed', choice('gameSpeed', [[1, 'Normal'], [0.85, 'Relaxed (85%)'], [0.7, 'Slow (70%)']]), 'Slows the whole game, deadlines included')}
       ${section('CONTROLS')}
       ${row('Grinding', choice('grindMode', [['hold', 'Hold to grind'], ['toggle', 'Press to toggle']]))}
+      ${row('Linked stones', toggle('linkedStones'), 'ON: Q/E and A/D set both rails together; U/O and J/L nudge the right rail on its own. OFF: each rail has its own keys')}
       ${row('Simple profile display', toggle('simpleProfile'), 'Big "aim here" marker, fewer lines (key V)')}
       ${row('Control hints', toggle('hints'), 'Short tips for the controls that matter right now')}
       ${row('Controller vibration', toggle('rumble'))}
@@ -173,31 +176,38 @@ export class SettingsMenu {
 
   // ---- CONTROLS ----
   private renderControls(): void {
+    const km = getSettings().keymap;
+    // The key the player has bound right now (rebinding changes this list too)
+    const k = (action: string) => keyLabel(boundKey(km, action));
     const rows: Array<[string, string, string]> = [
-      ['Grind (stones down)', 'SPACE', '(A)'],
-      ['Drive forward / back', 'W / S', 'RT / LT'],
-      ['Fast travel (not grinding)', 'hold SHIFT', '(B)'],
-      ['Left stone angle', 'Q / E', 'left stick ←/→'],
-      ['Left stone pressure', 'A / D', 'left stick ↓/↑'],
-      ['Right stone angle', 'U / O', 'right stick ←/→'],
-      ['Right stone pressure', 'J / L', 'right stick ↓/↑'],
+      ['Grind (stones down)', k(' '), '(A)'],
+      ['Drive forward / back', `${k('w')} / ${k('s')}`, 'RT / LT'],
+      ['Fast travel (not grinding)', `hold ${k('shift')}`, '(B)'],
+      ['Cruise to the next section', `double-tap ${k('w')} (or hold ${k('w')} at full speed)`, 'd-pad ↑'],
+      ['Back up to the section start for another pass', k('backspace'), 'd-pad ↓'],
+      ['Stone angle (linked: both rails)', `${k('q')} / ${k('e')}`, 'left stick ←/→'],
+      ['Stone pressure (linked: both rails)', `${k('a')} / ${k('d')}`, 'left stick ↓/↑'],
+      ['Right stone angle (linked: nudge it)', `${k('u')} / ${k('o')}`, 'right stick ←/→'],
+      ['Right stone pressure (linked: nudge it)', `${k('j')} / ${k('l')}`, 'right stick ↓/↑'],
       ['Camera views (6 = director)', '1 – 6', '(Y) next view'],
-      ['Spray water at a fire', 'hold X', '(X)'],
-      ['Change worn stones (stopped)', 'hold Z', 'hold RB'],
-      ['Ask dispatch to hold the train', 'T', 'LB'],
-      ['Grinding speed (while grinding)', 'W / S', 'RT / LT'],
+      ['Spray water at a fire', `hold ${k('x')}`, '(X)'],
+      ['Change worn stones (stopped)', `hold ${k('z')}`, 'hold RB'],
+      ['Ask dispatch to hold the train', k('t'), 'LB'],
+      ['Grinding speed (while grinding)', `${k('w')} / ${k('s')}`, 'RT / LT (smooth)'],
       ['Pause', 'ESC', 'START'],
       ['Settings & help', 'H', '—'],
       ['Photo mode', 'F', '—'],
-      ['Time of day / weather', 'N / P', '—'],
       ['Graphics quality', 'G', '—'],
       ['Colour-blind palette', 'C', '—'],
       ['Simple / detailed profile', 'V', '—'],
       ['Mute', 'M', '—'],
       ['Restart job', 'R', '—'],
-      ['FPS counter', '` (backtick)', '—'],
     ];
-    const km = getSettings().keymap;
+    // Developer keys: handy for testing, not part of playing the game
+    const debugRows: Array<[string, string]> = [
+      ['Time of day / weather', 'N / P'],
+      ['FPS counter', '` (backtick)'],
+    ];
     this.body.innerHTML = `
       <div style="font-size: 10px; letter-spacing: 2px; color: #8a8f9c; margin-bottom: 6px;">REBIND KEYS — click a key, then press the new one (ESC cancels)</div>
       <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px; margin-bottom: 8px; font-size: 12px;">
@@ -212,11 +222,17 @@ export class SettingsMenu {
           color: #ddd; border: 1px solid #555; border-radius: 3px; padding: 4px 10px; cursor: pointer;">${p.name}</button>`).join('')}
       </div>
       <table style="width:100%; border-collapse: collapse; font-size: 13px;">
-        <tr style="color:#8a8f9c; font-size:10px; letter-spacing:2px;"><td style="padding:4px 0">ACTION</td><td>KEYBOARD (DEFAULT)</td><td>GAMEPAD</td></tr>
+        <tr style="color:#8a8f9c; font-size:10px; letter-spacing:2px;"><td style="padding:4px 0">ACTION</td><td>KEYBOARD</td><td>GAMEPAD</td></tr>
         ${rows.map(([a, k, p]) => `<tr style="border-top: 1px solid rgba(255,255,255,0.05);">
           <td style="padding: 5px 0;">${a}</td>
           <td style="font-family: var(--ui-mono, monospace); color: #ffcc55;">${k}</td>
           <td style="font-family: var(--ui-mono, monospace); color: #8ad0ff;">${p}</td></tr>`).join('')}
+      </table>
+      <div style="margin: 16px 0 4px; font-size: 10px; letter-spacing: 2px; color: #8a8f9c;">DEBUG</div>
+      <table style="width:100%; border-collapse: collapse; font-size: 12px; color: #9aa0ab;">
+        ${debugRows.map(([a, key]) => `<tr style="border-top: 1px solid rgba(255,255,255,0.05);">
+          <td style="padding: 4px 0;">${a}</td>
+          <td style="font-family: var(--ui-mono, monospace);">${key}</td></tr>`).join('')}
       </table>`;
     this.body.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((b) => b.addEventListener('click', () => {
       updateSettings({ keymap: { ...KEYMAP_PRESETS[b.dataset.preset!].map } });
@@ -248,31 +264,8 @@ export class SettingsMenu {
   // ---- HOW TO GRIND ----
   /** What the words mean (also reachable from the pause menu) */
   private renderGlossary(): void {
-    const terms: [string, string][] = [
-      ['RQI', 'Rail Quality Index, 0–100: how close the whole route is to the target shape. Your job stars come from it.'],
-      ['Profile', 'The shape of the rail head, seen end-on. The two displays show it for each rail; the dashed line is the target.'],
-      ['Tolerance', 'How far from the target a point may be and still count as good. A section passes when 80% of every stretch is in tolerance.'],
-      ['Over-grind', 'Cutting below the target. Metal can\'t be put back: it costs stars and breaks your combo.'],
-      ['Gauge side / field side', 'The inside edge of the rail (where the wheel flanges run) and the outside edge.'],
-      ['Gauge corner', 'The rounded inside corner of the rail head, where head checks start.'],
-      ['General wear', 'Several humps across the head. Sweep the stone angle from one to the next.'],
-      ['Corrugation', 'Short ripples along the rail. Grind it with light pressure — heavy pressure makes the stones chatter.'],
-      ['Head checks', 'Fine cracks at the gauge corner. Aim at the corner with high pressure.'],
-      ['Gauge-face wear', 'Metal worn off the inside face. Tilt the stone all the way to reach it.'],
-      ['Flattened crown', 'The top of the rail crushed flat and wide. Light pressure, centred on the crown.'],
-      ['Running band', 'The shiny strip where the wheels ride. Narrow and centred means a good profile.'],
-      ['Stone angle / pressure', 'Angle moves where the stone touches; pressure sets how deep and narrow it cuts. Pressure at 0 lifts that stone.'],
-      ['Hot cut', 'Stones between 60% and 80% heat cut 25% faster. Over 80% they glaze and cut badly.'],
-      ['Stone grade', 'Coarse cuts fast but rough, fine is slow but leaves a fine finish. Press I to choose the next set, hold Z (stopped) to fit it.'],
-      ['Mirror finish', 'A section finished on fine stones, very accurately: extra pay.'],
-      ['Perfect pass', 'A section finished in one pass, 90%+ accurate, no over-grind, no overheating.'],
-      ['Combo', 'Three-star sections in a row. It multiplies section bonuses, up to ×3.'],
-      ['Slow order', 'A speed limit (10 mph) on a damaged section, lifted when you fix it.'],
-      ['Revenue train', 'The next scheduled train. Clear sections before it arrives, or ask dispatch to hold it (T).'],
-      ['Switch / frog', 'Where a track branches off. Lift the stones over it or they strike the points and the frog.'],
-      ['Quiet zone', 'Near a town at night: keep the pressure under 60% or there\'s a noise complaint.'],
-      ['Hi-rail truck', 'A road truck that can also run on the rails: the work crews arrive in one.'],
-    ];
+    // One list for the whole game: the same words get hover tooltips in the HUD (ui/glossary.ts)
+    const terms = Object.values(GLOSSARY).map(({ term, text }) => [term, text] as const);
     this.body.innerHTML = `<div style="font-size: 13px; line-height: 1.5; color: #d6d6d6;">
       ${terms.map(([t, d]) => `<div style="padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05);">
         <b style="color:#ffcc55;">${t}</b> — ${d}</div>`).join('')}</div>`;

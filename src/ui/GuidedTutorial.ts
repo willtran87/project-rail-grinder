@@ -5,7 +5,12 @@
  * and disappear when they do it. No text walls, no NEXT buttons.
  * The first section is trivially easy so the player gets the
  * satisfaction of completing something within 10 seconds.
+ *
+ * Keys are shown as the player has them bound (core/keymap.ts), or as
+ * gamepad buttons once a pad is used.
  */
+
+import { keyCap, keyFor, type Device } from './keyGlyphs';
 
 export type TutorialPhase =
   | 'wait_start'       // waiting for player to press any key
@@ -25,6 +30,8 @@ export class GuidedTutorial {
   private phaseTimer: number = 0;
   private firstJob: boolean = true;
   active: boolean = true;
+  /** Keyboard, gamepad or touch wording (HudController sets it from the last device used) */
+  device: Device = 'keyboard';
 
   constructor() {
     this.overlay = document.createElement('div');
@@ -38,9 +45,9 @@ export class GuidedTutorial {
     this.promptEl = document.createElement('div');
     this.promptEl.style.cssText = `
       position: absolute; bottom: 260px; left: 50%; transform: translateX(-50%);
-      background: rgba(10, 12, 18, 0.9); border: 1px solid rgba(232, 160, 32, 0.4);
-      border-radius: 8px; padding: 12px 24px;
-      font-family: 'Inter', sans-serif; font-size: 14px; color: #fff;
+      background: var(--ui-bg); border: 1px solid var(--route-accent);
+      border-radius: var(--ui-radius); box-shadow: var(--ui-shadow); padding: 12px 24px;
+      font-family: var(--ui-font); font-size: 14px; color: #fff;
       text-align: center; line-height: 1.8;
       opacity: 0; transition: opacity 0.4s;
       pointer-events: none;
@@ -86,7 +93,7 @@ export class GuidedTutorial {
       case 'wait_start':
         if (this.phaseTimer > 1.0) {
           this.showPrompt(`
-            Hold <kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">SPACE</kbd> to lower the grindstones
+            ${this.device === 'touch' ? 'Tap' : 'Hold'} ${keyCap(keyFor(' ', this.device))} to lower the grindstones
           `);
           this.phase = 'prompt_grind';
           this.phaseTimer = 0;
@@ -114,7 +121,7 @@ export class GuidedTutorial {
       case 'first_complete':
         if (this.phaseTimer > 2.0) {
           this.showPrompt(`
-            Left rail: <kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">Q</kbd>/<kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">E</kbd> &nbsp; Right rail: <kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">U</kbd>/<kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">O</kbd> &nbsp; Aim at the <span style="color:#ff5500;">orange</span> zones
+            Left rail: ${keyCap(keyFor('q', this.device))}/${keyCap(keyFor('e', this.device))} &nbsp; Right rail: ${keyCap(keyFor('u', this.device))}/${keyCap(keyFor('o', this.device))} &nbsp; Put the big orange marker on the <span style="color:#ffd84a;">AIM HERE</span> arrow
           `);
           this.phase = 'prompt_angle';
           this.phaseTimer = 0;
@@ -124,7 +131,7 @@ export class GuidedTutorial {
       case 'prompt_angle':
         if (state.angleChanged) {
           this.showPrompt(`
-            <span style="color:var(--ui-green);">Good!</span> Pressure: <kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">A</kbd>/<kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">D</kbd> left &nbsp; <kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">J</kbd>/<kbd style="background:rgba(255,255,255,0.1);padding:2px 8px;border-radius:4px;font-family:var(--ui-mono);color:var(--ui-accent);">L</kbd> right
+            <span style="color:var(--ui-green);">Good!</span> Pressure: ${keyCap(keyFor('a', this.device))}/${keyCap(keyFor('d', this.device))} left &nbsp; ${keyCap(keyFor('j', this.device))}/${keyCap(keyFor('l', this.device))} right
           `);
           this.phase = 'prompt_pressure';
           this.phaseTimer = 0;
@@ -136,7 +143,7 @@ export class GuidedTutorial {
         if (state.pressureChanged || this.phaseTimer > 10) {
           this.showPrompt(`
             <span style="color:var(--ui-green);">You're ready!</span> Grind all sections to lift the slow orders.
-            <div style="font-size:11px;color:var(--ui-dim);margin-top:4px;">SHIFT+W = fast travel &nbsp; 1-5 = cameras &nbsp; N = time &nbsp; P = rain/snow</div>
+            <div style="font-size:11px;color:var(--ui-dim);margin-top:4px;">${keyCap(keyFor('shift', this.device))} fast travel &nbsp; ${keyCap('1-6')} cameras &nbsp; ${keyCap('H')} all controls</div>
           `);
           this.phase = 'free_play';
           this.phaseTimer = 0;
