@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { SHADOW_LAYER } from './bakeStatic';
+import { separateShadowMaterials } from './shadowDepth';
 
 /** How many times to divide the screen resolution for the pixel look.
  *  3 = each "pixel" is 3x3 screen pixels. Adjust for more/less chunky. */
@@ -420,6 +421,9 @@ export class Engine {
    */
   prewarm(drawHidden = true): void {
     this.compiling = true;
+    // Instanced shadow casters get their own shadow material first (see
+    // shadowDepth.ts): stops Three.js re-checking shaders every frame
+    separateShadowMaterials(this.scene);
     // Compile for the low-res target the scene is really drawn into: shaders
     // for the screen (tone mapped, sRGB) are different programs
     const previous = this.renderer.getRenderTarget();
@@ -501,6 +505,15 @@ export class Engine {
     if (idx !== -1) this.updateCallbacks.splice(idx, 1);
   }
 
+  /**
+   * Real milliseconds since the last frame (capped at 100), not changed by
+   * game speed or slow motion: how fast the machine is really running
+   */
+  frameMs = 0;
+
+  /** When separateShadowMaterials last walked the scene (ms) */
+  private lastShadowWalk = 0;
+
   private animate(time: number): void {
     // Frame cap: skip screen refreshes until the next frame is due. The due
     // time advances in fixed steps, so a 144 Hz screen averages a true 60 fps
@@ -511,6 +524,7 @@ export class Engine {
       this.nextFrameAt = Math.max(this.nextFrameAt + interval, time - interval);
     }
     let dt = this.clock.getDelta();
+    this.frameMs = dt * 1000; // real time, before game speed / slow motion
     dt *= this.timeScale;
     if (performance.now() < this.hitStopUntil) dt *= 0.03;
     else if (performance.now() < this.slowUntil) dt *= this.slowScale;
@@ -519,6 +533,9 @@ export class Engine {
     for (const cb of this.updateCallbacks) {
       cb(dt);
     }
+
+    // Once a second, catch instanced meshes added since the job loaded (see shadowDepth.ts)
+    if (time - this.lastShadowWalk > 1000) { this.lastShadowWalk = time; separateShadowMaterials(this.scene); }
 
     // Nothing can change (menus, pause): keep the last frame, draw nothing
     if (this.renderHold() && !this.forceFrame && !this.pendingCapture) return;

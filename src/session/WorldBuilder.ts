@@ -116,7 +116,6 @@ export class WorldBuilder {
   private _occGrinder: Occupancy = { from: 0, to: 0 };
   private _occFreight: Occupancy = { from: 0, to: 0 };
   private _shelterPts = new Float32Array(Math.ceil(126 / 1.5 + 1) * 2);
-  private _instancedDepth: THREE.MeshDepthMaterial | null = null;
 
   constructor(private game: Game) {}
 
@@ -334,7 +333,18 @@ export class WorldBuilder {
     scene.add(this.passingTrain.group);
     scene.add(this.passingTrain.adjacentTrack);
     g.events.buildJobEvents(job);
-    this.giveInstancedCastersOwnDepthMaterial();
+    // (instanced shadow casters get their own shadow material in Engine.prewarm: see core/shadowDepth.ts)
+
+    // The people at crossings and the platform: built now that the terrain
+    // exists (they stand on it), so the shader warm-up includes them
+    this.bystanders.prepare();
+
+    // Scenery that never moves: work out where everything is once, then tell
+    // Three.js to stop recomputing it every frame (see freezeStatic)
+    for (const o of [this.environment.group, this.structures.group, this.track.group,
+      this.trackDetail.group, this.passingTrain.adjacentTrack, this.ocean?.group]) {
+      if (o) freezeStatic(o);
+    }
 
     // Set time of day from job
     const times = ['dawn', 'day', 'dusk', 'night'];
@@ -346,20 +356,6 @@ export class WorldBuilder {
     // Track map
     g.trackMap.init(g.sectionCount);
     session.updateTrackMapDefects();
-  }
-
-  /**
-   * The shadow map draws every caster with one shared depth material. When
-   * instanced casters (trees, sign posts) and normal ones take turns, three.js
-   * has to switch that material between its instanced and normal shader each
-   * time. Giving the instanced ones their own identical copy avoids that.
-   */
-  private giveInstancedCastersOwnDepthMaterial(): void {
-    this._instancedDepth ??= new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
-    this.game.engine.scene.traverse((o) => {
-      const m = o as THREE.InstancedMesh;
-      if (m.isInstancedMesh && m.castShadow && !m.customDepthMaterial) m.customDepthMaterial = this._instancedDepth!;
-    });
   }
 
   /**
@@ -570,3 +566,18 @@ export class WorldBuilder {
     fx.uShaft.value.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5, strength);
   }
 }
+
+/**
+ * Stop Three.js recomputing the position (world matrix) of a group of objects
+ * that never move. Normally every object's world matrix is rebuilt every
+ * frame, moving or not: for scenery (hundreds of trees, poles, rocks, tunnel
+ * pieces) that is pure waste. Instanced copies keep their own positions, so
+ * those are unaffected. Anything in the group that has to move later must
+ * call updateMatrixWorld itself (nothing in these groups does).
+ */
+function freezeStatic(root: THREE.Object3D): void {
+  root.updateMatrixWorld(true); // final positions, computed once
+  root.traverse((o) => { o.matrixAutoUpdate = false; });
+  root.matrixWorldAutoUpdate = false; // the scene skips this whole group from now on
+}
+
