@@ -54,6 +54,13 @@ const JOB_IDS = arg('--jobs', FIRST ? '0' : '0,1,2,3').split(',').map(Number);
 const SPEED = Number(arg('--speed', '2'));
 /** Fail (exit code 1) when a job lands outside its target bands */
 const GATE = process.argv.includes('--gate');
+/**
+ * --hitches: also record every frame slower than 50 ms (a visible freeze)
+ * and what took the time: game functions, rendering, shader compiles,
+ * garbage collection, browser layout. Best with a low --speed (1 or 2), so
+ * frames are like a real player's. Report: playtest/hitches.json.
+ */
+const HITCHES = process.argv.includes('--hitches');
 
 /**
  * Target bands per difficulty, for a decent player (skill 0.8). All times are
@@ -114,16 +121,147 @@ const url = `http://localhost:${Number(process.env.PT_PORT || 5198)}/project-rai
 const browser = await chromium.launch({
   headless: true,
   executablePath: process.env.CHROME_PATH || undefined,
-  args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
+  args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info'],
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+/** --cpu-slowdown <n>: run the page's CPU n times slower (a weaker laptop) */
+const SLOWDOWN = Number(arg('--cpu-slowdown', '1'));
+const cdp = await page.context().newCDPSession(page);
+if (SLOWDOWN > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: SLOWDOWN });
+/** --cpu-profile: sample where the CPU time goes during each job (top functions, self time) */
+const CPU_PROFILE = process.argv.includes('--cpu-profile');
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
 
 /** Runs inside the page: install the bot and the loggers, play one job, return the log */
-async function playJob({ jobIndex, first, skill, speed, limit, assists, linked }) {
+async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, hitches, profiling, hitchMs }) {
   const ASSISTS = assists;
   const g = window.game;
+  const hitchLog = hitches ? installHitchWatch(g, !profiling, hitchMs) : null;
+
+  /**
+   * Freeze detector (--hitches). Times every method of the game's own
+   * objects (Game, its sessions, world parts, HUD, effects…), Three.js
+   * rendering, and watches for new shaders, memory drops (garbage
+   * collection) and long browser tasks. Every frame over 50 ms is kept with
+   * the biggest contributors.
+   */
+  function installHitchWatch(g, wrapMethods, threshold) {
+    // With --cpu-profile the timing wrappers are left off (they slow the game
+    // down themselves); instead every slow frame calls this marker, so the
+    // profile can be cut at the right moment (see hitchStacks)
+    window.__hitchMark = function __hitchMark() { const end = performance.now() + 3; while (performance.now() < end) { /* visible in the profile */ } };
+    const THRESH = threshold;
+    const now = () => performance.now();
+    const cost = new Map(); // method name -> ms this frame (inclusive)
+    const wrapped = new WeakSet();
+    const isThree = (o) => o.isObject3D || o.isMaterial || o.isBufferGeometry || o.isTexture || o.isWebGLRenderer || o.isColor || o.isVector3 || o.isMatrix4 || o.isQuaternion || o.isCamera;
+    const wrapProto = (obj, label) => {
+      const proto = Object.getPrototypeOf(obj);
+      if (!proto || proto === Object.prototype || wrapped.has(proto)) return;
+      wrapped.add(proto);
+      for (const name of Object.getOwnPropertyNames(proto)) {
+        if (name === 'constructor') continue;
+        const d = Object.getOwnPropertyDescriptor(proto, name);
+        if (!d || typeof d.value !== 'function') continue;
+        const orig = d.value; const key = `${label}.${name}`;
+        proto[name] = function (...a) { const t = now(); try { return orig.apply(this, a); } finally { cost.set(key, (cost.get(key) || 0) + now() - t); } };
+      }
+    };
+    // walk the game's objects two levels deep
+    const seen = new Set();
+    const walk = (obj, label, depth) => {
+      if (!obj || typeof obj !== 'object' || seen.has(obj) || isThree(obj) || obj instanceof Node || ArrayBuffer.isView(obj) || Array.isArray(obj) || obj instanceof Map || obj instanceof Set) return;
+      seen.add(obj);
+      const cname = obj.constructor?.name;
+      if (cname && cname !== 'Object' && !/^(WeakMap|WeakSet|Promise|Date|RegExp|Error)$/.test(cname)) wrapProto(obj, cname);
+      if (depth >= 3) return;
+      for (const k of Object.keys(obj)) { let v; try { v = obj[k]; } catch { continue; } if (v && typeof v === 'object') walk(v, k, depth + 1); }
+    };
+    if (wrapMethods) walk(g, 'game', 0);
+    // Three.js render calls
+    const r = g.engine.renderer;
+    const origRender = r.render.bind(r);
+    // GPU time of each frame's drawing (timer query; results arrive a few frames later)
+    const gl = r.getContext();
+    const tq = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const gpuPending = []; const gpuByFrame = new Map(); let frameNo = 0, q = null;
+    const pollGpu = () => { while (gpuPending.length && gl.getQueryParameter(gpuPending[0][1], gl.QUERY_RESULT_AVAILABLE)) { const [f, qq] = gpuPending.shift(); gpuByFrame.set(f, gl.getQueryParameter(qq, gl.QUERY_RESULT) / 1e6); gl.deleteQuery(qq); } };
+    r.render = (sc, cam) => {
+      if (tq && !q) { q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); }
+      const t = now();
+      try { origRender(sc, cam); } finally {
+        const k = sc === g.engine.scene ? 'three.render(scene)' : 'three.render(post)'; cost.set(k, (cost.get(k) || 0) + now() - t);
+        if (q && sc === g.engine.pixelQuadScene) { gl.endQuery(tq.TIME_ELAPSED_EXT); gpuPending.push([frameNo, q]); q = null; }
+      }
+    };
+    // First-time draws: which object / material / pass combinations are drawn
+    // for the first time each frame (a GPU-side first use can stall)
+    const drawnBefore = new WeakMap(); let firstDraws = [];
+    const origRBD = r.renderBufferDirect;
+    r.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+      const pass = r.getRenderTarget() === null ? 'screen' : (camera.isOrthographicCamera ? 'shadow/post' : 'scene');
+      let m = drawnBefore.get(object); if (!m) { m = new Set(); drawnBefore.set(object, m); }
+      const key = material.uuid + pass;
+      if (!m.has(key)) {
+        m.add(key);
+        let p = object, path = []; while (p && path.length < 4) { path.unshift(p.name || p.type); p = p.parent; }
+        firstDraws.push(`${pass}:${material.type}${material.transparent ? '(t)' : ''}:${path.join('/')}:v${geometry.attributes.position?.count}`);
+      }
+      return origRBD.call(this, camera, scene, geometry, material, object, group);
+    };
+    // long browser tasks with script attribution (Long Animation Frames API)
+    const loafs = [];
+    try {
+      new PerformanceObserver((list) => { for (const e of list.getEntries()) loafs.push({ start: e.startTime, dur: e.duration, block: e.blockingDuration, style: e.styleAndLayoutStart ? e.startTime + e.duration - e.styleAndLayoutStart : 0, scripts: (e.scripts || []).map((sc) => `${sc.invoker || sc.sourceFunctionName} ${Math.round(sc.duration)}ms`).slice(0, 4) }); })
+        .observe({ type: 'long-animation-frame', buffered: false });
+    } catch { /* not supported */ }
+    const frames = [];
+    let last = now(), heapPrev = performance.memory?.usedJSHeapSize ?? 0, progs = r.info.programs.length, tex = r.info.memory.textures, geos = r.info.memory.geometries;
+    let total = 0, count = 0, over33 = 0, over50 = 0, over100 = 0;
+    let running = true;
+    const tick = () => {
+      if (!running) return;
+      const t = now(); const dt = t - last; last = t;
+      const heap = performance.memory?.usedJSHeapSize ?? 0;
+      const gcMB = heap < heapPrev ? (heapPrev - heap) / 1048576 : 0; heapPrev = heap;
+      const np = r.info.programs.length, nt = r.info.memory.textures, ng = r.info.memory.geometries;
+      if (tq) pollGpu();
+      frameNo++;
+      if (g.gameStarted && !g.jobComplete) {
+        total += dt; count++;
+        if (dt > 33) over33++; if (dt > 50) over50++; if (dt > 100) over100++;
+        if (dt > THRESH) {
+          const top = [...cost].filter(([, v]) => v > 2).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k} ${v.toFixed(1)}`);
+          if (!wrapMethods) window.__hitchMark();
+          frames.push({ firstDraws: firstDraws.slice(0, 12), nFirst: firstDraws.length, frame: frameNo - 1, t: +g.playTime.toFixed(1), at: Math.round(t), ms: Math.round(dt), gcMB: +gcMB.toFixed(1), newShaders: np - progs, texDelta: nt - tex, geoDelta: ng - geos, grinding: g.isGrinding, top });
+        }
+      }
+      progs = np; tex = nt; geos = ng;
+      cost.clear();
+      firstDraws = [];
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return {
+      finish(log) {
+        running = false;
+        // what the game was doing around each freeze (messages within 0.5 s)
+        const gpuAll = [...gpuByFrame.values()];
+        for (const f of frames) {
+          // GPU time of the frame drawn just before the gap, and the one after
+          f.gpu = [gpuByFrame.get(f.frame - 1), gpuByFrame.get(f.frame)].map((v) => v === undefined ? null : +v.toFixed(1));
+          f.near = log.popups.filter((p) => Math.abs(p.t - f.t) < 0.6).map((p) => `${p.kind}:${String(p.text).slice(0, 30)}`).slice(0, 4);
+          const lf = loafs.find((l) => f.at >= l.start && f.at <= l.start + l.dur + 20);
+          if (lf) f.browser = { block: Math.round(lf.block), styleLayout: Math.round(lf.style), scripts: lf.scripts };
+        }
+        gpuAll.sort((a, b) => a - b);
+        const gpuStats = gpuAll.length ? { avg: +(gpuAll.reduce((a, b) => a + b, 0) / gpuAll.length).toFixed(2), p99: +gpuAll[Math.floor(gpuAll.length * 0.99)].toFixed(1), max: +gpuAll[gpuAll.length - 1].toFixed(1) } : null;
+        return { gpu: gpuStats, frames: count, avgMs: +(total / Math.max(1, count)).toFixed(1), over33, over50, over100, all: frames.slice(), worst: [...frames].sort((a, b) => b.ms - a.ms).slice(0, 40) };
+      },
+    };
+  }
+
   const { JOBS } = await import('/project-rail-grinder/src/ui/JobSelect.ts');
   const meta = await import('/project-rail-grinder/src/game/meta.ts');
   const { stoneGrindX } = await import('/project-rail-grinder/src/game/rules.ts');
@@ -160,7 +298,10 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked }
   if (!first) g.guidedTutorial.setReplay();
   g.currentJob = job;
   g.rebuildForJob(job);
+  // Like the real loading screen: wait for the shader warm-up to finish
   await new Promise((r) => setTimeout(r, 300));
+  for (let i = 0; i < 600 && g.engine.isCompiling; i++) await new Promise((r) => requestAnimationFrame(r));
+  for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
   document.getElementById('report-start-btn')?.click();
   if (g.guidedTutorial.active) g.guidedTutorial.active = false;
 
@@ -362,6 +503,7 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked }
     rqiBefore: +report.rqiBefore.toFixed(0), rqiAfter: +report.rqiAfter.toFixed(0), missedTrains: report.missedWindows,
   } : { timedOut: true, done: g.completedCount, of: g.sectionCount, time: +g.playTime.toFixed(0) };
   log.driving = +idle.toFixed(0);
+  if (hitchLog) log.hitches = hitchLog.finish(log);
   document.getElementById('report-done-btn')?.click();
   return log;
 }
@@ -404,10 +546,28 @@ try {
   await page.waitForSelector('#job-tabs', { state: 'visible' });
   for (const j of JOB_IDS) {
     console.log(`Playing job ${j}…`);
-    const log = await page.evaluate(playJob, { jobIndex: j, first: FIRST, skill: SKILL, speed: SPEED, limit: Number(arg("--limit", "1200")), assists: ASSISTS_ON, linked: LINKED });
+    if (CPU_PROFILE) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }); await cdp.send('Profiler.start'); }
+    const log = await page.evaluate(playJob, { jobIndex: j, first: FIRST, skill: SKILL, speed: SPEED, limit: Number(arg("--limit", "1200")), assists: ASSISTS_ON, linked: LINKED, hitches: HITCHES, profiling: CPU_PROFILE, hitchMs: Number(arg('--hitch-ms', '50')) });
+    if (CPU_PROFILE) {
+      const { profile } = await cdp.send('Profiler.stop');
+      log.cpu = topFunctions(profile);
+      if (log.hitches) {
+        const stacks = hitchStacks(profile, log.hitches.all);
+        console.log('Inside the slowest frames (CPU samples just before each one):');
+        for (const h of stacks.slice(0, 15)) console.log(`  ${h.ms} ms at t=${h.t}s: ${h.top.join(' | ')}`);
+        log.hitchStacks = stacks;
+      }
+      console.log('CPU (self time, excluding idle):\n  ' + log.cpu.self.join('\n  '));
+      console.log('CPU (by file):\n  ' + log.cpu.files.join('\n  '));
+    }
     const sum = summarise(log);
     sum.gateFails = checkBands(sum);
     console.log(JSON.stringify(sum, null, 1));
+    if (log.hitches) {
+      const h = log.hitches;
+      console.log(`Freezes: ${h.over50} frames over 50 ms, ${h.over100} over 100 ms, ${h.over33} over 33 ms (of ${h.frames}, average ${h.avgMs} ms; GPU ${JSON.stringify(h.gpu)})`);
+      for (const f of h.worst.slice(0, 15)) console.log('  ' + JSON.stringify(f));
+    }
     results.push({ summary: sum, log });
     // back to a clean menu for the next job
     await page.reload();
@@ -438,4 +598,68 @@ if (GATE) {
   if (results.length < JOB_IDS.length) console.log('  FAIL  not every job finished playing (see errors above)');
   console.log(failed ? 'GATE FAILED' : 'GATE PASSED');
   process.exitCode = failed ? 1 : 0;
+}
+
+/** Self time per function and per source file from a CPU profile */
+function topFunctions(profile) {
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  const self = new Map(), files = new Map();
+  let total = 0;
+  profile.samples.forEach((id, i) => {
+    const cf = byId.get(id).callFrame;
+    if (cf.functionName === '(idle)' || cf.functionName === '(program)') return;
+    const dt = profile.timeDeltas[i] || 0; total += dt;
+    const file = cf.url.split('/').pop()?.split('?')[0] || `(${cf.functionName})`;
+    const key = `${cf.functionName || '(anon)'} ${file}:${cf.lineNumber + 1}`;
+    self.set(key, (self.get(key) || 0) + dt);
+    files.set(file, (files.get(file) || 0) + dt);
+  });
+  const fmt = (m, n) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${(100 * v / total).toFixed(1)}% ${k}`);
+  return { self: fmt(self, 30), files: fmt(files, 20) };
+}
+
+/**
+ * For each slow frame: the CPU samples in the frame's time window (it ends
+ * where the page called __hitchMark), credited to the nearest game function
+ * (from src/) on each sample's stack, plus garbage collection and others.
+ */
+function hitchStacks(profile, worst) {
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  const parent = new Map();
+  for (const n of profile.nodes) for (const c of n.children || []) parent.set(c, n.id);
+  // sample times (µs)
+  const times = []; let t = profile.startTime;
+  for (const d of profile.timeDeltas) { t += d; times.push(t); }
+  const name = (cf) => `${cf.functionName || '(anon)'} ${cf.url.split('/').pop()?.split('?')[0]}:${cf.lineNumber + 1}`;
+  // marker sample clusters → their start time
+  const marks = [];
+  profile.samples.forEach((id, i) => {
+    if (byId.get(id).callFrame.functionName !== '__hitchMark') return;
+    if (!marks.length || times[i] - marks[marks.length - 1].last > 2000) marks.push({ start: times[i], last: times[i] });
+    else marks[marks.length - 1].last = times[i];
+  });
+  // frames were logged in time order before sorting by size: re-sort by time to pair with marks
+  const byTime = worst; // already in time order
+  const out = [];
+  marks.forEach((m, k) => {
+    const f = byTime[k]; if (!f) return;
+    const from = m.start - f.ms * 1000;
+    const credit = new Map(); let total = 0;
+    profile.samples.forEach((id, i) => {
+      if (times[i] < from || times[i] >= m.start) return;
+      const dt = profile.timeDeltas[i] || 0;
+      let node = byId.get(id); const leaf = node.callFrame.functionName;
+      if (leaf === '(idle)') { credit.set('(idle / waiting)', (credit.get('(idle / waiting)') || 0) + dt); total += dt; return; }
+      if (leaf === '(garbage collector)') { credit.set('(garbage collector)', (credit.get('(garbage collector)') || 0) + dt); total += dt; return; }
+      // nearest game-source ancestor
+      let label = null;
+      for (let n = node; n; n = byId.get(parent.get(n.id))) {
+        if (/\/src\//.test(n.callFrame.url) && !/Engine\.ts/.test(n.callFrame.url)) { label = name(n.callFrame); break; }
+      }
+      label ??= leaf ? `(${leaf})` : '(other)';
+      credit.set(label, (credit.get(label) || 0) + dt); total += dt;
+    });
+    out.push({ ms: f.ms, t: f.t, top: [...credit].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => `${k} ${(v / 1000).toFixed(0)}ms`) });
+  });
+  return out.sort((a, b) => b.ms - a.ms);
 }

@@ -832,6 +832,12 @@ export class Game {
     this.ghostReplay.resetRecording();
     session.overgrindCount = 0;
     this.trackMap.setGhostPosition(-1);
+    // First draw of the rail profile panels and the track map now, behind the
+    // loading screen: the first one builds their cached grids and lays out
+    // all their text, which used to freeze the first frame of play
+    this.grinding.drawProfiles(this.track.getSegmentIndex(this.grinderPosition),
+      this.track.getSectionIndex(this.grinderPosition));
+    this.trackMap.draw();
 
     const startGame = () => {
       if (session.mods.includes('night')) this.dayNight.setTime('night');
