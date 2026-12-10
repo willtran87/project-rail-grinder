@@ -445,12 +445,22 @@ export class Engine {
    * (and for each new way it's drawn: lines, instanced, …). Without this the
    * first sparks or the first freight train caused a ~200 ms stall on the GPU.
    * The screen keeps showing the last frame while this happens.
+   *
+   * Off-screen culling is switched off for this draw too. Three.js sends a
+   * model's vertices and textures to the graphics card the first time it is
+   * actually drawn, and normally skips anything outside the camera's view, so
+   * every landmark, bridge and tunnel further down the line used to be
+   * uploaded mid-play, just as it came into view: a freeze each time
+   * (100+ ms on a slower machine). Drawing everything once here does all those
+   * uploads behind the loading screen instead.
    */
   private warmDraw(): void {
     const shown: THREE.Object3D[] = [];
     const counts: [THREE.InstancedMesh, number][] = [];
+    const culled: THREE.Object3D[] = [];
     this.scene.traverse((o) => {
       if (!o.visible) { o.visible = true; shown.push(o); }
+      if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); }
       const inst = o as THREE.InstancedMesh;
       if (inst.isInstancedMesh && inst.count === 0) { counts.push([inst, 0]); inst.count = 1; }
     });
@@ -465,6 +475,7 @@ export class Engine {
     this.renderer.setRenderTarget(null);
     this.renderer.shadowMap.autoUpdate = shadowWasAuto;
     for (const o of shown) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
     for (const [inst, n] of counts) inst.count = n;
     this.forceFrame = true; // draw the real scene on the next frame
   }

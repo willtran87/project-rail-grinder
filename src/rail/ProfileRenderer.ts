@@ -27,6 +27,11 @@ const FONT = 'Inter, -apple-system, sans-serif';
 const GRID_COLOR = 'rgba(255, 255, 255, 0.08)';
 const CONTACT_COLOR = '#ff8800';
 
+/** Shortest time between two redraws (ms): at most ~30 a second */
+const MIN_REDRAW_MS = 33;
+/** When only the pulsing markers move: ~15 redraws a second */
+const PULSE_REDRAW_MS = 66;
+
 /** The plot's height range snaps to steps of this many mm (lets the grid be cached) */
 const Y_SNAP = 0.5;
 
@@ -166,8 +171,15 @@ export class ProfileRenderer {
     // second is just as smooth to the eye and halves the cost (other changes —
     // aim, pressure, a new segment — still redraw at once)
     const curveChanged = current.version !== this.lastVersion;
-    const due = now - this.lastDrawTime >= 33;
-    if (!changed && !((curveChanged || animating) && due)) return;
+    if (!changed && !curveChanged && !animating) return;
+    // Never more than ~30 redraws a second, whatever changed: while grinding the
+    // aim and pressure change a little every frame, and redrawing both panels
+    // every frame was one of the bigger costs on slower machines. (A skipped
+    // change is still drawn: lastKey only moves on when we actually draw.)
+    const sinceLast = now - this.lastDrawTime;
+    if (sinceLast < MIN_REDRAW_MS) return;
+    // Only the pulsing markers moving: ~15 a second is plenty for a pulse
+    if (!changed && !curveChanged && sinceLast < PULSE_REDRAW_MS) return;
     this.lastVersion = current.version;
     const elapsed = Math.min(0.1, (now - this.lastDrawTime) / 1000);
     this.lastKey = key;
@@ -210,7 +222,7 @@ export class ProfileRenderer {
 
     // Draw grid (from a cached image unless the plot's range changed);
     // the simple display leaves it out
-    if (!this.simple) this.drawGridCached(ctx, bounds.minX, bounds.maxX, minY, maxY, toCanvasX, toCanvasY);
+    if (!this.simple) this.drawGridCached(ctx, bounds.minX, bounds.maxX, minY, maxY, toCanvasX, toCanvasY, !!target);
 
     // How this rail compares with the target (one shared result: read it now)
     const dev = target ? current.compare(target) : null;
@@ -518,10 +530,13 @@ export class ProfileRenderer {
     minX: number, maxX: number,
     minY: number, maxY: number,
     toCanvasX: (x: number) => number,
-    toCanvasY: (y: number) => number
+    toCanvasY: (y: number) => number,
+    hasTarget: boolean,
   ): void {
     const { width, height } = this.canvas;
-    const key = `${minX}|${maxX}|${minY}|${maxY}|${this.mirrored}|${width}|${height}`;
+    // (the legend is in this image too: it changes only with these flags)
+    const key = `${minX}|${maxX}|${minY}|${maxY}|${this.mirrored}|${width}|${height}|`
+      + `${hasTarget}|${this.stoneVisible}|${this.stoneGrinding}|${isColorblindMode()}`;
     if (!this.gridCanvas || this.gridKey !== key) {
       this.gridCanvas ??= document.createElement('canvas');
       this.gridCanvas.width = width;
@@ -529,6 +544,7 @@ export class ProfileRenderer {
       const g = this.gridCanvas.getContext('2d')!;
       g.clearRect(0, 0, width, height);
       this.drawGrid(g, minX, maxX, minY, maxY, toCanvasX, toCanvasY);
+      if (hasTarget) this.drawLegend(g, width);
       this.gridKey = key;
     }
     ctx.drawImage(this.gridCanvas, 0, 0);
@@ -621,12 +637,13 @@ export class ProfileRenderer {
     }
   }
 
-  private drawLabels(
-    ctx: CanvasRenderingContext2D,
-    width: number,
-    current: RailProfile,
-    target?: TargetProfile
-  ): void {
+  /** Bottom line of the detailed display (the legend lives in the cached grid image) */
+  private drawLabels(ctx: CanvasRenderingContext2D, _width: number, current: RailProfile, _target?: TargetProfile): void {
+    this.drawBottomLine(ctx, current);
+  }
+
+  /** Colour key, top right (drawn into the cached grid image: see drawGridCached) */
+  private drawLegend(ctx: CanvasRenderingContext2D, width: number): void {
     ctx.font = `8px ${FONT}`;
     ctx.textAlign = 'left';
 
@@ -650,18 +667,14 @@ export class ProfileRenderer {
       legendY += 11;
     };
 
-    if (target) {
-      drawLegend(getPalette().target, 'Target');
-      drawLegend(getPalette().good, 'Good');
-      drawLegend(getPalette().close, 'Close');
-      drawLegend(getPalette().bad, 'Grind');
-      drawLegend(getPalette().over, 'Over!');
-      if (this.stoneVisible) {
-        drawLegend(CONTACT_COLOR, this.stoneGrinding ? 'Active' : 'Aim');
-      }
+    drawLegend(getPalette().target, 'Target');
+    drawLegend(getPalette().good, 'Good');
+    drawLegend(getPalette().close, 'Close');
+    drawLegend(getPalette().bad, 'Grind');
+    drawLegend(getPalette().over, 'Over!');
+    if (this.stoneVisible) {
+      drawLegend(CONTACT_COLOR, this.stoneGrinding ? 'Active' : 'Aim');
     }
-
-    this.drawBottomLine(ctx, current);
   }
 
   /**
@@ -670,6 +683,11 @@ export class ProfileRenderer {
    * labels, so it tries shorter and shorter wordings (then a smaller font)
    * until one fits in the gap.
    */
+  /** The bottom line as last laid out (text, colour, x), and what it said */
+  private bottomLayout: [string, string, number][] = [];
+  private bottomKey = '';
+  private bottomFont = '';
+
   private drawBottomLine(ctx: CanvasRenderingContext2D, current: RailProfile): void {
     const mm = `${current.metalRemoved.toFixed(2)} mm`;
     const pass = this.passCount, over = this.damageCount;
@@ -686,6 +704,14 @@ export class ProfileRenderer {
     const [gapL, gapR] = this.bottomGap;
     const room = gapR - gapL;
     const y = this.canvas.height - 4;
+    // Same text as last time: reuse the layout (measuring text is slow)
+    const layoutKey = `${mm}|${pass}|${over}|${gapL}|${gapR}|${red}`;
+    if (layoutKey === this.bottomKey) {
+      ctx.font = this.bottomFont;
+      ctx.textAlign = 'left';
+      for (const [t, color, x] of this.bottomLayout) { ctx.fillStyle = color; ctx.fillText(t, x, y); }
+      return;
+    }
     for (const size of [9, 8, 7]) {
       ctx.font = `${size}px ${FONT}`;
       for (const pieces of wordings) {
@@ -695,11 +721,15 @@ export class ProfileRenderer {
         // Fits (or it's the last resort): centre it in the gap, piece by piece
         let x = (gapL + gapR) / 2 - total / 2;
         ctx.textAlign = 'left';
+        this.bottomLayout = [];
         pieces.forEach(([t, color], i) => {
           ctx.fillStyle = color;
           ctx.fillText(t, x, y);
+          this.bottomLayout.push([t, color, x]);
           x += widths[i];
         });
+        this.bottomKey = layoutKey;
+        this.bottomFont = ctx.font;
         return;
       }
     }

@@ -56,6 +56,9 @@ export const RAILS = ['left', 'right'] as const;
 /** Damage kind → the mark drawn on the rail head (see RailBatch.setSurface) */
 const DAMAGE_MARK: Record<DefectKind, number> = { wear: 1, corrugation: 2, headCheck: 3, gaugeFace: 4, flatCrown: 5 };
 
+/** Rail pieces reshaped per frame during a regrowth round (see stepRegrow) */
+const REGROWTH_PIECES_PER_FRAME = 6;
+
 export class JobSession {
   // ---- Section progress ----
   initialSectionAccuracy: number[] = []; // mean accuracy at job start, for progress bars
@@ -371,22 +374,51 @@ export class JobSession {
     }
   }
 
-  /** Add a little more of each untouched section's damage (traffic keeps wearing it) */
+  /**
+   * Add a little more of each untouched section's damage (traffic keeps
+   * wearing it).
+   *
+   * Reshaping a rail piece and rebuilding its 3D model is slow, and doing every
+   * piece of the track in one frame caused a visible freeze. So this is done a
+   * few pieces per frame: startRegrow() begins a round, and stepRegrow() (called
+   * every frame) works through the next `budget` pieces until the round is done.
+   * regrowUntouched() still does a whole round at once (used by tests).
+   */
   regrowUntouched(): void {
+    this.startRegrow();
+    this.stepRegrow(Infinity);
+  }
+
+  /** Begin a regrowth round (it's worked through by stepRegrow) */
+  startRegrow(): void {
+    this.regrowCursor = 0;
+    this.regrowTouched.clear();
+    this.regrowAny = false;
+  }
+
+  /** Abandon a running round (a new job is starting) */
+  stopRegrow(): void { this.regrowCursor = -1; }
+
+  /** Regrow the next `budget` rail pieces of the current round (if one is running) */
+  stepRegrow(budget = REGROWTH_PIECES_PER_FRAME): void {
     const g = this.game;
+    if (this.regrowCursor < 0) return; // no round running
     const current = g.track.getSectionIndex(g.grinderPosition);
     const rand = Math.random;
-    let any = false;
-    const touched = new Set<number>();
-    for (let vi = 0; vi < g.track.segmentCount; vi++) {
+    const touched = this.regrowTouched;
+    let done = 0;
+    for (; this.regrowCursor < g.track.segmentCount && done < budget; this.regrowCursor++) {
+      const vi = this.regrowCursor;
       const sec = g.track.getSectionIndex(vi * VISUAL_SEGMENT_LENGTH);
       if (sec < 0 || sec === current || this.segmentCompleted[sec] || (this.segmentPasses[sec] || 0) > 0) continue;
-      if ((this.regrown[sec] ?? 0) >= REGROWTH_MAX) continue;
+      // (a section counts once per round, so check the cap only when first seen)
+      if (!touched.has(sec) && (this.regrown[sec] ?? 0) >= REGROWTH_MAX) continue;
       // Not under a switch: you can't grind there (the stones must be lifted),
       // so wear there could never be fixed (the play-test bot got stuck on it)
       if (g.world.hazards?.onSwitch(vi * VISUAL_SEGMENT_LENGTH + 0.5)) continue;
       if (!touched.has(sec)) { touched.add(sec); this.regrown[sec] = (this.regrown[sec] ?? 0) + 1; }
-      any = true;
+      this.regrowAny = true;
+      done++;
       for (const rail of ['left', 'right'] as const) {
         const profile = g.track.getProfile(vi, rail);
         const peaks = defectPeaks(this.sectionKinds[sec], rand);
@@ -395,12 +427,20 @@ export class JobSession {
         g.track.rebuildSegment(vi, rail);
       }
     }
-    if (any && !g.events.regrowNoticeShown) {
+    if (this.regrowCursor < g.track.segmentCount) return; // more next frame
+    this.regrowCursor = -1; // round finished
+    if (this.regrowAny && !g.events.regrowNoticeShown) {
       g.events.regrowNoticeShown = true;
       g.floatingScore.show('Traffic is wearing the sections you haven\'t touched', '#ffb070',
         window.innerWidth / 2, window.innerHeight / 2 + 120);
     }
   }
+  /** Next rail piece of the running regrowth round (-1 = no round running) */
+  private regrowCursor = -1;
+  /** Sections already counted in this round */
+  private regrowTouched = new Set<number>();
+  /** Did this round change anything? */
+  private regrowAny = false;
 
   /** Put a section back the way it was at job start, and back the consist up to it */
   retrySection(sec: number): void {
