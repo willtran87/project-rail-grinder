@@ -95,3 +95,46 @@ About half of what is left comes from inside Three.js: it sends each value
 to the GPU (matrices, colours) through calls that box numbers into new
 objects. The cost grows with the number of draw calls and with how many
 values each draw sends. The game's own code makes under 1 MB/s.
+
+## Round 2: freezes ("the game still freezes a lot")
+
+**How it was measured:** `npm run playtest -- --hitches` logs every frame over
+50 ms (`--hitch-ms` changes the limit) and what ran inside it. Add
+`--cpu-slowdown 4` to act like a slower laptop, and `--cpu-profile` to get CPU
+samples for each slow frame instead of timing wrappers.
+
+**What we found (4× slower CPU):**
+- the first second of play froze for 250–330 ms
+- models further down the line were sent to the graphics card the first time
+  they came into view, which gave 100+ ms freezes mid-run
+- the two rail profile panels redrew every frame with lots of canvas text
+- traffic regrowth reshaped the whole track in a single frame (about 100 ms
+  every 50 s)
+
+**Fixes:**
+1. `Engine.warmDraw` switches off-screen culling off for its one hidden draw,
+   so every model is uploaded behind the loading screen.
+2. The profile panels and the track map are drawn once during loading.
+3. Profile panels redraw at most 30 times a second, and only 15 when just the
+   pulse animation moves. The legend is baked into the cached grid image, and
+   the bottom line's text layout is reused while its text stays the same.
+4. Regrowth works through 6 rail pieces per frame
+   (`JobSession.startRegrow` / `stepRegrow`).
+
+**Result (prairie job, 4× slower CPU, with the CPU profiler on):**
+
+| | before | after |
+|---|---|---|
+| frames over 50 ms | 738 | 526 |
+| average frame | 45.6 ms | 40.7 ms |
+| profile panel CPU share | 7.9% | 6.6% |
+
+At normal speed on this PC, two jobs ran about 7,300 frames each, with 3 and
+0 frames over 50 ms.
+
+**What's still there:**
+- About half of the CPU on a slow machine goes to Three.js preparing about 160
+  draw calls a frame. The Low preset helps.
+- The first 2–3 frames of play are still slow on a slow CPU.
+- The hit-stop and slow-motion when a section is finished are on purpose. They
+  are switched off by the Reduced motion setting.

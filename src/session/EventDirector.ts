@@ -140,6 +140,7 @@ export class EventDirector {
     s.holdsUsed = 0;
     this.regrowTimer = 0;
     s.regrown = [];
+    s.stopRegrow(); // a round left running from the last job
     s.customer = customerFor(job.id, job.region, job.seed ?? hashSeed(job.id));
     const f = quiet ? null : rollFault(loadStats().jobs, rand);
     s.fault = f ? { ...f, active: false, fixed: false } : null;
@@ -415,8 +416,9 @@ export class EventDirector {
       this.regrowTimer += dt;
       if (this.regrowTimer >= REGROWTH_INTERVAL) {
         this.regrowTimer = 0;
-        s.regrowUntouched();
+        s.startRegrow();
       }
+      s.stepRegrow(); // a few rail pieces per frame, so it never freezes
     }
 
     // ---- Emergency calls ----
