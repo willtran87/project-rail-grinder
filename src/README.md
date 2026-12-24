@@ -35,6 +35,7 @@ src/
 │   ├── startup.ts           # Imported first by main.ts: upgrades the save before anything reads it
 │   ├── quality.ts           # Graphics quality presets (key G)
 │   ├── bakeStatic.ts        # Merges a model's fixed parts into one mesh per material
+│   ├── framePacing.ts       # Even time steps: matches game time to the screen's refresh rhythm
 │   ├── performance.test.ts  # Tests for the merging, batched rails and track lookup
 │   └── dispose.ts           # Frees GPU memory of discarded scene objects
 ├── game/                    # Pure game logic — no Three.js/DOM, fully unit-tested
@@ -58,6 +59,7 @@ src/
 │   ├── grand.ts             # The ending: the Grand Contract (3 hand-made shifts) + Marge's sign-off
 │   ├── flow.ts              # "In the groove" timing: 5 s on target to enter, short grace to leave
 │   ├── blockStreak.ts       # Block chime chain: strength 0.5..1.5, one bell per frame, gap between bells
+│   ├── turning.ts           # Grinding both ways: which way the stones cut, what the turn-around key does, what counts as a pass
 │   ├── planning.ts          # Map planning: chosen NEXT target, section ETA vs the train, celebration freight rate
 │   ├── setPieces.ts         # DATA: 2-3 hand-made set pieces per built-in route, and where they go
 │   └── *.test.ts            # Tests for the above (npm test)
@@ -74,7 +76,8 @@ src/
 │   ├── RevenueTrainDeadline.ts # Revenue-train countdown + missed-window penalty
 │   ├── Environment.ts       # Trees, rocks, grass, terrain, mountains, stars
 │   ├── DayNightCycle.ts     # Time-of-day presets: sky, fog, light, colour grade, bloom
-│   ├── SkyDome.ts           # Gradient sky shader with sun/moon and stars
+│   ├── SkyDome.ts           # Painted sky shader: three-colour gradient, cartoon clouds, sun/moon, stars
+│   ├── plants.ts            # Shapes and colours of trees, bushes, rocks, grass and flowers, per route
 │   ├── GroundMist.ts        # Drifting low haze, clear near the grinder
 │   ├── Ocean.ts             # Coast job: wave shader sea + beach following the track
 │   ├── SlowOrderSigns.ts    # Yellow speed boards that flip green when cleared
@@ -90,6 +93,7 @@ src/
 │   ├── Structures.ts        # Truss / girder bridges over rivers, tunnels (a hill in the ground's own material, stone arch portals, trees; dim light, echo, no rain)
 │   ├── TrackDetail.ts       # Tie plates, clips, weld collars around the consist (2 instanced draws)
 │   ├── Bystanders.ts        # Railfans, a station platform, waving kids (3 draws)
+│   ├── figures.ts           # The low-poly people themselves (railfans and work crews)
 │   ├── Hazards.ts           # Switches (lift the stones) and the quiet zone
 │   ├── DamageOverlay.ts     # Key B: scanned damage painted on the track
 │   └── ProceduralTextures.ts # Canvas-based textures for train bodies and ground
@@ -99,7 +103,7 @@ src/
 │   ├── GlowPool.ts          # Warm spark-light pool on the ballast under each grinding car (1 InstancedMesh, no real lights)
 │   ├── DustSystem.ts        # Billowing grinding-dust puffs (custom point shader)
 │   ├── GrindSpray.ts        # Ballast chips + water mist under the stones (2 point clouds)
-│   └── GrindContact.ts      # Glowing contact point and ground trail
+│   └── GrindContact.ts      # How brightly the grinding lights its surroundings
 ├── audio/
 │   ├── AudioManager.ts      # Web Audio API — grinding, diesel, clicks, alarms; the mix bus (compressor + limiter), tunnel echo
 │   ├── glide.ts             # Smooth, rate-limited sound parameter changes (no audio-engine flooding)
@@ -111,6 +115,10 @@ src/
 │   └── mixMath.ts           # Pure, tested helpers: chime pitch, compressor make-up trim, tunnel impulse
 ├── ui/
 │   ├── TrackMap.ts           # Top-of-screen track progress strip
+│   ├── backCanvas.ts        # Draws a 2D canvas off the page, then copies it over (much cheaper)
+│   ├── titleArt.ts          # The moving title picture (sunset, train, sparks), painted by code
+│   ├── sceneArt.ts          # Pixel-art route pictures on the job cards, painted by code
+│   ├── warmHud.ts           # Draws every HUD part once behind the loading screen (no first-time hitches)
 │   ├── ProfileRenderer.ts   # (in rail/) Dual rail profile displays
 │   ├── FloatingScore.ts     # The one big-message spot: queues, merges bursts into one banner, tips → TipLine
 │   ├── TipLine.ts           # Small side line for tips and the coach
@@ -123,7 +131,8 @@ src/
 │   ├── palette.ts           # Status colours + colour-blind palette (key C)
 │   ├── PerfOverlay.ts       # FPS / frame-time counter (backtick key)
 │   ├── PhotoMode.ts         # Free orbit camera, hidden HUD, save PNG (key F)
-│   ├── RadioDispatch.ts     # Periodic dispatch messages
+│   ├── RadioDispatch.ts     # Periodic dispatch messages (each line has a `when`, so it's never untrue)
+│   ├── eventTone.ts         # How urgent the event pill looks (red / amber / blue)
 │   ├── InspectionReport.ts  # Pre/post job reports with RQI
 │   ├── JobSelect.ts         # Job menu: Money / Stars / Career, contracts, Quick Shift, Grand Contract, shop
 │   ├── TitleMenu.ts         # Title extras: version, What's new, Settings, Credits, Fullscreen
@@ -156,7 +165,7 @@ by the Game and given a reference to it (`this.game`):
 | `EventDirector` (`game.events`) | event timers (fire, welding, repair, stone change, emergencies, collectible) | `buildJobEvents`, `updateJobEvents`, `checkPhotoChallenges` |
 | `GrindingController` (`game.grinding`) | grinding cooldowns and timers | `handleGrinderMovement`, `handleGrinding`, `checkSignOff`, `drawProfiles` |
 | `HudController` (`game.hud`) | HUD elements, event pill, card queue, coach | `updateHUD`, `updateStonePanel`, `setEvent`, `showCard`, `updateHints`, `updateFeel` |
-| `JobResults` (`game.results`) | inspection pass, vista, result frame | `startInspectionPass`, `handleInspectionPass`, `showCompletionReport` |
+| `JobResults` (`game.results`) | last-section celebration, inspection pass (with skip), vista, result frame | `startInspectionPass`, `handleInspectionPass`, `showCompletionReport` |
 
 Building a job's world happens in one fixed order inside
 `WorldBuilder.buildWorld` (track → session reset and damage → slow orders →
@@ -217,6 +226,16 @@ Between those steps, `Engine` adds two post-processing passes, both at the low r
 ### Sky, Fog and Shadows
 `SkyDome` is a shader-drawn gradient sphere with a sun/moon disc and twinkling stars (night only). Fog uses the sky’s horizon colour so distant scenery melts into the sky. `GroundMist` adds drifting haze layers that are clear around the grinder and thicken with distance. The sun’s 70 m shadow box sits just ahead of the camera, so shadows work along the whole track and are only drawn where you can see them. It snaps to whole shadow-map texels, so shadow edges don’t shimmer as the camera moves.
 
+### Art Style
+Bright, clean, chunky pixel art: big readable shapes, few colours, and light doing the work. Where to change what:
+- **Light and sky colours**: the four presets in `world/DayNightCycle.ts` (dawn, day, dusk, night). Clouds are drawn in `world/SkyDome.ts`.
+- **Outlines, darker corners, colours of hot metal**: `OUTPUT_FRAGMENT` in `core/Engine.ts`. It finds edges by comparing each game pixel's distance with its neighbours', then darkens outer edges and lights up ridges. Keep colours from going below zero there: a negative number comes out as pure black.
+- **Plants and rocks**: `plantLook()` in `world/plants.ts` has one colour set per route. Shading is painted into the corners of each shape (light on top, dark underneath), so it costs nothing to draw.
+- **Menu pictures**: `ui/sceneArt.ts` paints each route's picture from its region and time of day, so a new job gets its own card without any image files.
+- **Buttons, cards, colours of the menus**: the classes in `index.html` (`.btn`, `.job-card`, `.report`…) and the `--ui-…` colours at the top of its `<style>`.
+
+**Keep the cameras' paths clear.** The chase camera flies 13-20 m to the left of the track and the side camera 13 m to the right. Nothing tall should stand there. Plants shrink away when a camera gets close (`applyMakeRoom` in `world/Atmos.ts`), but buildings don't: `Landmarks.ts` keeps them further out.
+
 ### Curved Track via CatmullRom Spline
 The track is a `CatmullRomCurve3` with 1000 arc-length subdivisions. Everything — rail segments, ties, ballast, grinder cars, passing trains, scenery — positions itself by querying `getTrackPoint(distance)` which returns position + forward + right + up + banking angle. The spline is sampled once into a lookup table (every 25 cm) and `getTrackPoint` interpolates it, which is much cheaper than asking the spline ~130 times a frame. The result comes from a pool of 16 reused objects: copy anything you want to keep.
 
@@ -239,7 +258,6 @@ Every separate mesh is a draw call, and another one for the shadow map. The grin
 - `Environment`: poles, signals, hills and mountains are baked; trees, bushes, rocks and grass are already instanced.
 - `Landmarks` uses its own version of the same idea, with the same shared per-vertex material for its plain colours. Its moving parts (windmill wheel, cows and their heads, gate arms, cars, lighthouse beams) each have their own pieces merged too (`bakeMovingParts`), and crossing lamps that flash together share one material per crossing — prairie landmarks went from ~120 draw calls to ~30.
 - `SlowOrderSigns`: all posts, yellow faces and green faces are three `InstancedMesh`es; a spinning board just rewrites its two instance matrices.
-- `GrindContact`: the "freshly ground" trail markers are one `InstancedMesh` reused as a ring of 100 slots (it used to add a new mesh every 2 m).
 
 Two options squeeze the grinder and freight cars further:
 - **`vertexMaterial`**: every "plain" material (a colour, metalness, roughness and fixed glow — no texture, not see-through) is merged into one shared material. Each vertex carries its old material's values instead (`createVertexPbrMaterial`), so a car painted in 15 colours is one draw call. Materials whose brightness changes while playing (headlights, beacons) are passed as `animated` and kept separate.
@@ -252,7 +270,10 @@ Parts smaller than ~35 cm, or thinner than ~6 cm (bolts, rivets, handrails), sto
 
 ### Shader Warm-up
 three.js compiles a material's shader the first time it's drawn. It also recompiles everything when the number of lights changes, or when shadows are switched on or off. That used to freeze the game for ~4 seconds on the first freight train and on the G key. Now:
-- `Engine.prewarm()` compiles everything in the background at start-up, after a job loads and after G, holding the last frame meanwhile.
+- `Engine.prewarm()` compiles everything in the background after a job loads, then waits until the graphics card has really finished. The loading curtain stays up until then.
+- Compiled shaders are kept for the whole session (`Engine.keepShaders`), so a second job only compiles what's new in it.
+- Turning quality down with G during a job doesn't recompile anything: the shadows are faded to nothing and the shadow map stops updating (`Engine.setShadows`). The next job loads without them.
+- The browser needs shaders of its own to draw the HUD. `ui/warmHud.ts` draws a copy of every HUD part once, unseen, while the job menu is up (the loading curtain waits for it if a job is picked first). **New HUD part, or a new kind of glow or shadow? Add it to `PARTS` or `EXTRAS` there.**
 - It then draws the whole scene once off screen with every hidden object switched on (`Engine.warmDraw`: sparks, dust, trail, freight, rain, snow). On Windows the browser finishes preparing a shader the first time it is actually drawn, so this avoids small stalls the first time each effect appears.
 - Anything added to the scene *during* play misses the warm-up, so effects are created up front and shown/hidden (or use instance counts) rather than created on demand.
 - The freight's headlight always exists and is turned to 0 when the train isn't passing, so the light count never changes during play.
@@ -307,6 +328,7 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 - **Rain/snow shelter** (`Weather.setShelter`): `Game` passes a chain of points along the consist each frame; drops that land within 1.7 m of one and below roof height are removed.
 - **Tests for the performance work** (`core/performance.test.ts`): merged meshes keep their place and shadow rules, the lookup table matches the spline to under 1 mm, and grinding rewrites only one segment's slice of the rail buffer.
 - **Tests for the world logic**: `world/Landmarks.test.ts` covers the crossing car. `world/livingWorld.test.ts` covers time-of-day blending, the weather director, freight speed and slow-order braking. These are pure functions, so they need no browser.
+- **Grinding both ways** (`game/turning.ts`, `GrindingController`): the stones cut whichever way the train rolls. Backspace with SPACE held starts a `turn`: stones up, brake, pull away, stones down again (they never cut one spot while the train is standing). A little overshoot into the next section is forgiven: the turn comes back to `home`, the section being worked on. A pass counts when the stones leave a section *or* turn around in it, after at least 5 m of cutting (`JobSession.passMetres`). A section that passes while grinding backward lifts the stones, so finished track isn't ground again (`leaveFinished`).
 - **Hot rail** (`RailSegment.heatUp`): `GrindingController.handleGrinding` heats the segments under each grinding car; they cool in `update()` over ~3.5 s.
 
 ### Game Feel, Progression and Job Events
@@ -327,6 +349,7 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 - **Visual check**: `scripts/visual-check.mjs` seeds `Math.random`, freezes game time (`engine.timeScale = 0`) before each shot, and compares against `visual/baseline/` with a per-pixel tolerance.
 
 ### Round 3: play-test, feel, depth, loop
+- **Smoothness check**: `scripts/feel.mjs` (`npm run feel`) plays the finished build in a full browser at 60 Hz and reports late frames, uneven motion, shaders compiled during play and what was downloaded. `--why` names the functions behind the longest frames.
 - **Play-test bot** (`scripts/playtest.mjs`, `npm run playtest`): installs a "brain" with `engine.onUpdate` that drives the virtual keys (`input.isKeyDown` / `wasKeyPressed` are replaced), and wraps `floatingScore.show`, `toast.show`, `showCard`, `radioDispatch.say` and `setEvent` to log every message. Vite runs with `hmr: false` (a dependency-optimisation reload used to swap the page mid-run).
 - **Fixes it found**: over-ground points within 3× tolerance now count for completion (`OVERGRIND_ALLOWANCE` in `RailProfile`), a section with nothing left above the target is signed off at 1★ (`checkSignOff`, `sectionHasExcess`), the end-of-track brake no longer traps the consist, the stones lift at the end of the track, `findWorstZones` compares signed peaks (humps next to over-ground dips used to be hidden), welding starts when you stop anywhere within 70 m, slow orders are really 10 mph, regrowth is capped (`REGROWTH_MAX`), pass estimates use the deepest hump, stone wear and removal were rebalanced, and work-crew zones shrank.
 - **Messages** (round 4: one channel): `FloatingScore` has ONE big-message spot. Messages arriving within ~0.45 s are merged into one banner, later ones queue (several waiting come out as one banner), `'low'` priority tips go to the small `TipLine`. Toasts show at most two at once; the radio waits while a card uses its corner. `show` / `banner` / `toast.show` / `radioDispatch.say` / `showCard` stay the entry points, so the play-test still logs every call. A finished section is one `banner()` with a "what's next" footer (`JobSession.nextNudge`: combo step, bounty, or route RQI toward the next job star).
@@ -358,7 +381,7 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 |--------|-------|---------|-------------|------|------------|
 | High   | on    | 1024²   | on          | 100% | screen's refresh rate |
 | Medium | on    | 512²    | off         | 50%  | max 60 fps |
-| Low    | off   | off     | off         | 25%  | max 60 fps, chunkier pixels |
+| Low    | off   | off     | off         | 25%  | max 60 fps, chunkier pixels, no outlines |
 
 The 60 fps cap matters on high-refresh laptops: at 144 Hz the game would otherwise draw 2.4 times as many frames, for battery and fan noise.
 
@@ -401,6 +424,9 @@ Measured in headless Chrome (RTX 3090) on Marias Pass. "Pass 1" fixed the frame 
 - **Page (HTML) stalls**: the browser's GPU also draws the HTML interface and 2D canvases, and the first time it draws a *new kind* of shape it builds a drawing pipeline (up to ~0.3 s). The heat bar used to be a rounded fill clipped by a rounded box — a combination nothing else on the page uses — which stalled the game ~0.4 s into the first grind. The fill is rounded itself now, with no clip. Floating score popups animate only `transform` and `opacity`, so their glow is painted once instead of every frame.
 - **Profile displays**: the plot's height range snaps to 0.5 mm steps, so the grid and its ~20 text labels are drawn once into an off-screen canvas and reused (canvas text was the biggest cost on slow laptops).
 - **Bundle**: three.js is already tree-shaken (unused parts such as loaders, animation and raycasting are left out). What remains is the WebGL renderer and its shader code.
+- **Chunks** (`chunkFor` in `vite.config.ts`): `title` is all the title screen needs (~24 KB zipped). `three`, `world`, `ui` and `game` download behind it, started by the `import()` in `main.ts`. `three` only changes when three.js is updated, so returning players keep it cached. If the build prints "Circular chunk", a file is in the wrong group.
+- **Frame timing**: game time comes from the screen's own clock (the `requestAnimationFrame` timestamp) through `FramePacer`, not from when the code happens to run. Otherwise the train moves unevenly even at a steady 60 fps.
+- **Never animate a shadow** (`box-shadow`, `text-shadow`) or a size in CSS: each step repaints the panel. Draw the bright version once on an `::after` and animate its `opacity` (see `glow-pulse` in `index.html`).
 - **Audio** (all sound is synthesized live, so the audio engine does real work):
   - Parameters are changed through `audio/glide.ts`: only when the value really moves, at most 20 times a second, with smoothing. Scheduling a new ramp on ~10 parameters every frame (and `stopGrinding()` fading three gains every frame while *not* grinding) made the game stutter while grinding with sound on.
   - Wheel clicks re-trigger one permanent voice instead of creating three audio nodes per click.

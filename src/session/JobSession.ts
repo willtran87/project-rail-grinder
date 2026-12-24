@@ -29,7 +29,7 @@ import { GAME_SECTION_LENGTH, VISUAL_SEGMENT_LENGTH } from '../rail/RailTrack';
 import type { JobDefinition } from '../ui/JobSelect';
 import { loadLongHaul } from '../ui/JobSelect';
 import type { BannerLine } from '../ui/FloatingScore';
-import { GRIND_SPEED, removalRatePerSec, sectionStars, EVENT_PAY } from '../game/rules';
+import { sectionStars, EVENT_PAY } from '../game/rules';
 import { sectionAccuracy, sectionMeanAccuracy, sectionWorstDeviation, sectionDeepestHump } from '../game/sectionMetrics';
 import { getSettings } from '../core/settings';
 import { loadJSON, saveJSON } from '../core/storage';
@@ -48,6 +48,7 @@ import { routeCondition, conditionSeverity } from '../game/meta';
 import {
   DEFECT_KINDS, chooseSectionKinds, defectPeaks, seededRandom, hashSeed, defectDepthAt, defectDepthScale,
   mixedKindFor, extraWearHumps, MIXED_DEPTH, type DefectKind,
+  passEstimate,
 } from '../game/defects';
 import { Combo, isPerfectPass, type SectionRun } from '../game/scoring';
 
@@ -66,6 +67,8 @@ export class JobSession {
   /** How many entries of segmentCompleted are true (kept up to date, not recounted every frame) */
   completedCount = 0;
   segmentPasses: number[] = [];
+  /** Metres cut in each section since its last pass was counted (see game/turning.ts) */
+  passMetres: number[] = [];
   segmentDamage: number[] = [];
   segmentSlowOrder: boolean[] = [];   // true = speed restricted
   /** Section the grinder was in last frame while grinding (for counting passes) */
@@ -153,6 +156,7 @@ export class JobSession {
     this.segmentCompleted = new Array(n).fill(false);
     this.completedCount = 0;
     this.segmentPasses = new Array(n).fill(0);
+    this.passMetres = new Array(n).fill(0);
     this.segmentDamage = new Array(n).fill(0);
     this.segmentSlowOrder = new Array(n).fill(false);
     this.totalMetalRemoved = 0;
@@ -328,17 +332,15 @@ export class JobSession {
   }
 
   /**
-   * Roughly how many grinding passes a section needs: its deepest excess metal
-   * divided by what one pass at 50% pressure takes off a point (the grinder
-   * spends ~2.5 s over each 5 m stretch at grinding speed).
+   * Roughly how many grinding passes a section needs, from its tallest hump
+   * and the kind of damage (numbers in game/defects.ts).
    */
   estimatePasses(sec: number): number {
     const g = this.game;
     // The deepest hump decides it (the play-test found the average deviation
     // said "1 pass" for every section of every job)
     const excess = sectionDeepestHump(g.track, g.targetProfile, sec) - g.targetProfile.tolerance;
-    const perPass = removalRatePerSec(50) * g.upgrades.removal * (5 / GRIND_SPEED);
-    return Math.max(1, Math.ceil(excess / perPass));
+    return passEstimate(this.sectionKinds[sec], excess, g.upgrades.removal);
   }
 
   /** The visual segment in the middle of a section */
@@ -456,12 +458,14 @@ export class JobSession {
       }
     }
     this.segmentPasses[sec] = 0;
+    this.passMetres[sec] = 0;
     this.segmentDamage[sec] = 0;
     this.sectionMaxHeat[sec] = 0;
     this.practiced.add(sec);
     this.retryOffer = null;
     g.grinderPosition = Math.max(0, g.track.sectionOffset + sec * GAME_SECTION_LENGTH - 20);
     g.grinderSpeed = 0;
+    g.grinding.resetDriving();
     g.trackMap.updateSegment(sec, { grindProgress: 0, accuracy: 0 });
     g.floatingScore.show(`SECTION ${sec + 1} RESET — PRACTICE RUN`, '#8ad0ff');
   }
@@ -572,7 +576,9 @@ export class JobSession {
         if (b) {
           this.bounty = b;
           this.bountiesOffered++;
-          setTimeout(() => g.toast.show('◎', 'BOUNTY OFFERED', bountyText(b).replace('BOUNTY: ', '')), 900);
+          setTimeout(() => {
+            if (!g.jobComplete && this.bounty === b) g.toast.show('◎', 'BOUNTY OFFERED', bountyText(b).replace('BOUNTY: ', ''));
+          }, 900);
         }
       }
       this.bountyNudge = this.bounty ? bountyText(this.bounty) : '';

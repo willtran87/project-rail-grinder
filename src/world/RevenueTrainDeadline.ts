@@ -118,6 +118,7 @@ export class RevenueTrainDeadline {
         this.timer = this.total;
         this.warned = false;
         this.sectionsAtStart = sectionsCompleted;
+        this.showClock(); // (before the bar appears: it used to flash up as 0:00)
         this.bar.style.display = 'flex';
         if (audioOn) audio.playDing();
       }
@@ -127,9 +128,7 @@ export class RevenueTrainDeadline {
     // ---- Countdown ----
     this.timer -= dt;
     const remaining = Math.max(0, this.timer);
-    const minutes = Math.floor(remaining / 60);
-    const seconds = Math.floor(remaining % 60);
-    this.timeEl.textContent = `${minutes}:${seconds.toString().padStart(2, '0')}`;
+    this.showClock();
 
     // Train icon moves from the far end of the map toward the grinder
     const progress = 1 - remaining / this.total;
@@ -154,7 +153,7 @@ export class RevenueTrainDeadline {
       this.cancel();
       const cleared = sectionsCompleted - this.sectionsAtStart;
       if (cleared > 0) {
-        floatingScore.show(`${cleared} sections cleared!`, '#44ff44');
+        floatingScore.show(`TRAIN THROUGH ON TIME — ${cleared} SECTION${cleared === 1 ? '' : 'S'} CLEARED FOR IT`, '#44ff44');
         if (audioOn) audio.playSegmentComplete();
       } else {
         this.missedWindows++;
@@ -165,5 +164,12 @@ export class RevenueTrainDeadline {
         }, 400);
       }
     }
+  }
+
+  /** The countdown as 2:05 (only written when the second changes: writing the page costs a layout) */
+  private showClock(): void {
+    const left = Math.max(0, this.timer);
+    const clock = `${Math.floor(left / 60)}:${Math.floor(left % 60).toString().padStart(2, '0')}`;
+    if (this.timeEl.textContent !== clock) this.timeEl.textContent = clock;
   }
 }

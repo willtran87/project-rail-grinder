@@ -47,7 +47,7 @@ export interface GoalRun {
 export interface GoalResult { goal: Goal; met: boolean }
 
 /** Seconds per section for the time goal (same pace as a silver medal, see meta.timeMedal) */
-export const GOAL_SECONDS_PER_SECTION = 42;
+export const GOAL_SECONDS_PER_SECTION = 36;
 /** Track quality needed for the RQI goal */
 export const GOAL_RQI = 90;
 
@@ -135,9 +135,7 @@ export function goalsNote(goals: Goal[]): string {
 export function goalsResultHTML(results: GoalResult[]): string {
   if (!results.length) return '';
   const met = results.filter((r) => r.met).length;
-  const rows = results.map((r) => `<div style="margin: 3px 0; color: ${r.met ? '#7dff8a' : '#777'};">
-      ${r.met ? '✓' : '✗'} ${r.goal.text} <span style="color: ${r.met ? '#ffcc55' : '#555'};">${r.met ? `+$${r.goal.bonus}` : `$${r.goal.bonus}`}</span></div>`).join('');
-  return `<div data-goals style="margin: 12px auto 0; max-width: 420px; padding: 8px 12px; border: 1px solid rgba(255,204,85,0.3);
-    background: rgba(255,204,85,0.05); font-size: 8px; text-align: left;">
-    <div style="color: #ffcc55; letter-spacing: 2px; margin-bottom: 6px;">GOALS ${met}/${results.length}</div>${rows}</div>`;
+  const rows = results.map((r) => `<div style="color: ${r.met ? '#6ee07a' : '#8088a8'};">
+      ${r.met ? '✓' : '✗'} ${r.goal.text} <b style="color: ${r.met ? '#ffcc55' : '#6a7292'};">${r.met ? `+$${r.goal.bonus}` : `$${r.goal.bonus}`}</b></div>`).join('');
+  return `<div data-goals class="report-goals"><h4>GOALS ${met}/${results.length}</h4>${rows}</div>`;
 }

@@ -175,7 +175,7 @@ const results = [];
 let leak = null;
 try {
   await page.goto(url);
-  await page.click('#title-screen');
+  await page.click('#title-screen', { position: { x: 6, y: 200 } });
   await page.waitForFunction(() => !!window.game);
   await page.waitForSelector('#job-tabs', { state: 'visible' });
 

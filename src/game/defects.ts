@@ -238,3 +238,28 @@ export const MIXED_DEPTH = 0.4;
 export function extraWearHumps(severity: number): number {
   return severity >= MIXED_DAMAGE_FROM ? 1 : 0;
 }
+
+/**
+ * How many passes each kind of damage takes: a base, plus so many per mm of
+ * the tallest hump above tolerance. Measured with the play-test bot on all
+ * seven routes (grinding both ways, standard stones). Broad damage takes the
+ * most: the stone has to work its way across the whole head.
+ */
+const PASS_ESTIMATE: Record<DefectKind, { base: number; perMm: number }> = {
+  wear: { base: 1.0, perMm: 23 },
+  corrugation: { base: 0.9, perMm: 27 },
+  headCheck: { base: -0.3, perMm: 15.5 },
+  gaugeFace: { base: 0.1, perMm: 11.5 },
+  flatCrown: { base: 0.6, perMm: 35 },
+};
+
+/**
+ * Roughly how many passes a decent player needs (at least 1).
+ * @param excess - the tallest hump above tolerance (mm)
+ * @param removal - how much faster than normal the stones cut (upgrades)
+ */
+export function passEstimate(kind: DefectKind | undefined, excess: number, removal = 1): number {
+  if (excess <= 0) return 1;
+  const { base, perMm } = PASS_ESTIMATE[kind ?? 'wear'];
+  return Math.max(1, Math.round(base + (perMm * excess) / removal));
+}

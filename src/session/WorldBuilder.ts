@@ -63,8 +63,6 @@ const REGION_SCENERY: Record<Region, { trees: number; mountains: number }> = {
   forest:   { trees: 1.7,  mountains: 1.0 },  // Cascades: dense firs under big hills
   appalachia: { trees: 1.0, mountains: 0.7 }, // rolling wooded ridges
 };
-/** Bare ground for the dry routes (tints the grass, like the seasons do) */
-const DESERT_GROUND = 0xb89566;
 
 export class WorldBuilder {
   // ---- Built per job in buildWorld() ----
@@ -259,7 +257,7 @@ export class WorldBuilder {
     });
     scene.add(this.structures.group);
     const structures = this.structures;
-    // The chase camera keeps out of cutting banks and tunnel hills (CameraController.keepChaseClear)
+    // The chase and side cameras keep out of cutting banks and tunnel hills (CameraController.keepClear)
     g.camera.solidHeightAt = (x, z) => Math.max(groundHeightAt(x, z), structures.solidHeightAt(x, z));
     // Track hardware around the consist, and the people who come to watch
     for (const old of [this.trackDetail, this.bystanders]) {
@@ -307,12 +305,11 @@ export class WorldBuilder {
       ? (['spring', 'summer', 'autumn', 'winter'] as Season[])[(job.seed ?? 0) % 4]
       : seasonForMonth(new Date().getMonth());
     const look = SEASON_LOOK[this.season];
-    g.dayNight.seasonGround = look.grassAmount > 0 ? new THREE.Color(look.grass).multiplyScalar(0.8) : null;
+    g.dayNight.seasonGround = look.grassAmount > 0 ? new THREE.Color(look.grass).multiplyScalar(1.1) : null;
     g.dayNight.seasonAmount = look.grassAmount;
     if (job.region === 'desert') {
-      // Sand and scrub instead of grass
-      g.dayNight.seasonGround = new THREE.Color(DESERT_GROUND).multiplyScalar(0.85);
-      g.dayNight.seasonAmount = 0.85;
+      // Sand looks the same all year
+      g.dayNight.seasonGround = null;
     }
     this.environment = new Environment(this.track, {
       season: this.season,
@@ -512,7 +509,7 @@ export class WorldBuilder {
     const ballast = this.track.ballastMaterial;
     if (ballast) {
       ballast.roughness = 1 - 0.6 * this.wetness;
-      ballast.color.setHex(0xc8c4bc).multiplyScalar(1 - 0.35 * this.wetness);
+      ballast.color.setHex(0xe6e0d6).multiplyScalar(1 - 0.35 * this.wetness);
     }
     // Cloud shadows drift with the wind on bright days
     if (this.cloudShadows) {

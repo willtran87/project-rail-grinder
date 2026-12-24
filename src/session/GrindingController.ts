@@ -4,10 +4,13 @@
  * What it does, every frame of play:
  *   - handleGrinderMovement(): W/S driving (with slow-order braking, fast
  *     travel, track-end braking), the driving assists (double-tap / hold W =
- *     cruise to the next section, Backspace = back up for another pass),
+ *     cruise to the next section, Backspace = turn around for another pass),
  *     placing every car on its bogies, the stone angle / pressure controls
  *     for both rails (linked or independent, angle "detents", controller
  *     sticks), and the camera view keys
+ *   - turning around: the stones cut in both directions. Backspace while
+ *     grinding lifts them, reverses the train and drops them again; the
+ *     rules (which way, which section) are in game/turning.ts
  *   - handleGrinding(): SPACE lowers the stones; removes metal from both
  *     rails, builds stone heat, catches over-grinding / chatter / switch
  *     strikes, counts passes, and completes sections when they pass
@@ -34,6 +37,10 @@ import {
   AUTOPILOT_STOP_INTO, AUTOPILOT_BRAKE, CRUISE_DOUBLE_TAP, autopilotSpeed, detentRate,
   DETENT_FAST_RATE, LINKED_SPLIT_HINT, fineAllowed, sectionPasses,
 } from '../game/rules';
+import {
+  cutDirection, planTurn, MIN_PASS_METRES, OVERSHOOT, TURN_ACCEL, TURN_DROP_AT, TURN_REACH,
+  type CutDir, type Stretch, type TurnPlan,
+} from '../game/turning';
 import { GAME_SECTION_LENGTH } from '../rail/RailTrack';
 import { OVERGRIND_ALLOWANCE } from '../rail/RailProfile';
 import { WORK_ZONE_SPEED, WORK_ZONE_HALF } from '../world/TrackCrews';
@@ -54,8 +61,8 @@ const CONSIST_FRONT = 76;
  * The autopilot: drives by itself to a section's start and stops there.
  *   'cruise' - to the next unfinished section (double-tap W, hold W at full
  *              speed, or d-pad ↑ on a controller)
- *   'repeat' - back to the start of the section you're working on
- *              (Backspace / d-pad ↓) for another pass
+ *   'repeat' - stones up: to the nearer end of the section you're working on
+ *              (Backspace / d-pad ↓), lined up for another pass
  */
 interface Autopilot {
   kind: 'cruise' | 'repeat';
@@ -63,6 +70,8 @@ interface Autopilot {
   section: number;
   /** Where it stops (grinderPosition, m): AUTOPILOT_STOP_INTO past the section start */
   stopAt: number;
+  /** Which way to grind from there */
+  dir: CutDir;
   /** true: keeps going by itself. false (hold-W cruise): only while W is held */
   latched: boolean;
 }
@@ -98,8 +107,24 @@ export class GrindingController {
   private lastWTap = -99;
   /** After the autopilot stops, a still-held W does nothing until it's released */
   private wWaitRelease = false;
-  /** The section the stones last cut in (what "back up for another pass" returns to) */
-  private lastGroundSection = -1;
+
+  // ---- Grinding both ways (rules in game/turning.ts) ----
+  /** Which way the stones cut: 1 = forward, -1 = backward */
+  private cutDir: CutDir = 1;
+  /**
+   * The section you're working on: where the stones came down, until you've
+   * cut well into another one. Turning around comes back to this one, even
+   * if you rolled a few metres past its end.
+   */
+  private home = -1;
+  /** Turning around right now: stones up, the train braking and pulling away the other way */
+  private turn: TurnPlan | null = null;
+  /** The player wants the stones down (SPACE held, or latched on), even if they're up for a turn */
+  private stonesWanted = false;
+  /** Finished a section while grinding backward: stones stay up until SPACE is pressed again */
+  private waitRelease = false;
+  /** S was already held (for backing up) when the stones came down: it's not "slower" until let go */
+  private sWaitRelease = false;
 
   // ---- Stone controls ----
   /** Seconds each angle key has been held, and the part-degree not yet clicked */
@@ -110,6 +135,8 @@ export class GrindingController {
   /** Linked stones: the section where the right rail was last nudged on its own (-1 = none) */
   private offsetSection = -1;
   private linkHintCooldown = 0;
+  /** "Rails re-linked" is worth saying once per job, not after every section */
+  private relinkSaid = false;
   private linkHintTimer = 0;
 
   // Throttle for expensive geometry rebuilds
@@ -154,6 +181,51 @@ export class GrindingController {
     return slowOrderLimit <= maxSpeed ? maxSpeed : maxSpeed / 2;
   }
 
+  /** A new job: tips that show once per job can show again */
+  startJob(): void {
+    this.relinkSaid = false;
+    this.resetDriving();
+  }
+
+  /** The train was put somewhere else (new job, section retry): forget any turn or cruise in progress */
+  resetDriving(): void {
+    this.cutDir = 1;
+    this.home = -1;
+    this.turn = null;
+    this.dropAfterTurn = false;
+    this.autopilot = null;
+    this.waitRelease = false;
+  }
+
+  /** Is the autopilot driving (cruising, or backing up)? For the status readout */
+  get cruising(): boolean { return !!this.autopilot; }
+
+  /** Which way the stones cut: 1 = forward, -1 = backward */
+  get direction(): CutDir { return this.cutDir; }
+
+  /** Stones up for a moment while the train turns around (they drop again by themselves) */
+  get turning(): boolean { return !!this.turn; }
+
+  /**
+   * Is turning around worth suggesting right now (for the prompt bar)?
+   * Grinding: near the end of an unfinished section, or just past it.
+   * Stones up: when there's a started section to line up on again.
+   */
+  get turnUseful(): boolean {
+    const g = this.game;
+    if (this.turn) return false;
+    const plan = this.planTurn(g.isGrinding);
+    if (!plan) return false;
+    const pos = g.grinderPosition;
+    const here = g.track.getSectionIndex(pos);
+    if (plan.section !== here) return true;
+    const { from, to } = this.workable(here);
+    if (g.isGrinding) return (this.cutDir > 0 ? to - pos : pos - from) < 6;
+    // (already lined up: nothing to suggest)
+    if (Math.abs(pos - plan.entry) < 1) return false;
+    return Math.abs(g.grinderSpeed) < 3 && (pos - from > 4 || g.session.passMetres[here] > 0);
+  }
+
   /** Driving, car placement, stone controls and camera keys */
   handleGrinderMovement(dt: number): void {
     const g = this.game;
@@ -185,7 +257,9 @@ export class GrindingController {
       // Controller triggers: how far they're squeezed sets the speed to aim for
       const throttle = input.analog.throttle;
 
-      if (this.autopilot) {
+      if (this.turn) {
+        this.driveTurn(dt, maxSpeed);
+      } else if (this.autopilot) {
         this.driveAutopilot(dt, maxSpeed, this.reverseLimit(maxSpeed, slowOrderLimit), accel, SLOW_ORDER_BRAKE);
       } else if (throttle !== 0) {
         const want = throttle > 0 ? throttle * maxSpeed : throttle * this.reverseLimit(maxSpeed, slowOrderLimit);
@@ -314,9 +388,18 @@ export class GrindingController {
     } else {
       g.isGrinding = input.isKeyDown(' ');
     }
+    this.stonesWanted = g.isGrinding;
+    if (!g.isGrinding) { // let go: no turn, just coast
+      this.waitRelease = false;
+      this.turn = null;
+      this.dropAfterTurn = false;
+    }
+    // Turning around, done here (see leaveFinished), or held by the welders at a
+    // broken rail (standing still would grind a hole in one spot): stones up
+    if (this.turn || this.waitRelease || g.events.weldTimer >= 0) g.isGrinding = false;
     // End of the track: the consist can't creep on, so the stones would cut the
     // same spot forever. Lift them.
-    if (g.isGrinding && g.grinderPosition >= g.trackLength - 75.05) {
+    if (g.isGrinding && (this.cutDir > 0 ? g.grinderPosition >= g.trackLength - 75.05 : g.grinderPosition <= 0.05)) {
       g.isGrinding = false;
       this.grindLatched = false;
       if (this.endLiftCooldown <= 0) g.floatingScore.show('END OF TRACK — STONES UP', '#ffcc55');
@@ -363,7 +446,8 @@ export class GrindingController {
       g.stonePressure.left < STONE_LIFT_PRESSURE, g.stonePressure.right < STONE_LIFT_PRESSURE);
     // Sparks, work lights, contact glow
     g.grindEffects.stoneHeat = g.stoneHeat / 100;
-    g.grindEffects.setState(g.track, g.grinderPosition, g.isGrinding, avgPressure);
+    if (g.isGrinding && !this.wasGrinding) this.stonesDown(sectionIndex);
+    g.grindEffects.setState(g.track, g.grinderPosition, g.isGrinding, avgPressure, this.cutDir);
     g.grinder.setGrinding(g.isGrinding);
     if (g.isGrinding && !this.wasGrinding) {
       g.grindEffects.stoneImpact();
@@ -379,19 +463,23 @@ export class GrindingController {
       return;
     }
 
-    // AUTO-SPEED: while grinding, the grinder creeps forward on its own;
-    // the player focuses on angle and pressure
+    // AUTO-SPEED: while grinding, the grinder creeps along on its own (forward
+    // or backward, see game/turning.ts); the player focuses on angle and pressure
     // W / S set the grinding speed: slower takes more metal off per pass, but costs time
     // (controller: the triggers, smoothly — squeeze harder to change it faster)
-    if (sectionIndex >= 0) this.lastGroundSection = sectionIndex;
     const throttle = input.analog.throttle;
-    if (throttle !== 0) {
+    if (!input.isKeyDown('s') && throttle >= 0) this.sWaitRelease = false;
+    if (this.sWaitRelease) {
+      // Still holding S from backing up: that's not "grind slower"
+    } else if (throttle !== 0) {
       g.grindSpeedSetting = Math.max(1, Math.min(3, g.grindSpeedSetting + 1.5 * throttle * dt));
     } else {
       if (input.isKeyDown('w')) g.grindSpeedSetting = Math.min(3, g.grindSpeedSetting + 1.2 * dt);
       if (input.isKeyDown('s')) g.grindSpeedSetting = Math.max(1, g.grindSpeedSetting - 1.2 * dt);
     }
-    g.grinderSpeed = g.grindSpeedSetting;
+    // Ease to it: the stones drag the consist down (or it leans in and pulls
+    // away) in about a third of a second, instead of jumping between speeds
+    g.grinderSpeed += (g.grindSpeedSetting * this.cutDir - g.grinderSpeed) * (1 - Math.exp(-9 * dt));
 
     // Remove metal from both rails with their individual settings
     const weatherMods = g.world.weatherMods;
@@ -517,9 +605,18 @@ export class GrindingController {
       }
     }
 
+    // How much of this section has been cut since its last pass was counted
+    if (sectionIndex >= 0) {
+      s.passMetres[sectionIndex] += Math.abs(g.grinderSpeed) * dt;
+      // Well into another section: that's the one you're working on now
+      if (sectionIndex !== this.home) {
+        const { from, to } = this.section(sectionIndex);
+        if ((this.cutDir > 0 ? g.grinderPosition - from : to - g.grinderPosition) > OVERSHOOT) this.home = sectionIndex;
+      }
+    }
     // Count a pass each time the grinder leaves a section while grinding
     if (sectionIndex !== s.lastSectionIndex) {
-      if (s.lastSectionIndex >= 0) s.segmentPasses[s.lastSectionIndex]++;
+      this.countPass(s.lastSectionIndex);
       if (s.lastSectionIndex >= 0 && sectionIndex >= 0) {
         // The stones hop over the section joint: a little rhythm to each section
         g.grinder.hopStones();
@@ -562,6 +659,7 @@ export class GrindingController {
           && sectionPasses(accuracy, sectionDeepestHump(g.track, g.targetProfile, sectionIndex), g.targetProfile.tolerance)) {
         // Through the Game: the play-test bot wraps game.completeSegment
         g.completeSegment(sectionIndex, accuracy);
+        if (this.cutDir < 0 && !g.jobComplete) this.leaveFinished(sectionIndex);
       }
     }
 
@@ -590,11 +688,12 @@ export class GrindingController {
     this.excessCheckTimer = 0;
     if (!sectionHasExcess(g.track, g.targetProfile, sec)) {
       g.completeSegment(sec, sectionAccuracy(g.track, g.targetProfile, sec), true);
+      if (g.isGrinding && this.cutDir < 0 && !g.jobComplete) this.leaveFinished(sec);
     }
   }
 
   // -------------------------------------------------------------------------
-  // Driving assists: cruise to the next section, back up for another pass
+  // Driving assists: cruise to the next section, turn around for another pass
   // -------------------------------------------------------------------------
 
   /** Start of a section's stretch of track (m) */
@@ -606,8 +705,9 @@ export class GrindingController {
    * Every frame: start or cancel the autopilot from the keys.
    *   double-tap W (or d-pad ↑)  cruise to the next unfinished section
    *   hold W at full speed       cruise too, for as long as W is held
-   *   Backspace (or d-pad ↓)     back up to this section's start
-   *   S, or lowering the stones  cancel (W cancels a back-up)
+   *   Backspace (or d-pad ↓)     turn around: right here while grinding, or
+   *                              line up at the end of the section (stones up)
+   *   S, or lowering the stones  cancel (so does W while lining up)
    */
   private updateAutopilotKeys(): void {
     const g = this.game;
@@ -618,14 +718,18 @@ export class GrindingController {
 
     const ap = this.autopilot;
     if (ap) {
-      const cancel = sDown || input.wasKeyPressed(' ')
+      const lowered = input.wasKeyPressed(' ');
+      const cancel = sDown || lowered
         || (ap.kind === 'repeat' && wDown)
         || (!ap.latched && !wDown);
+      // Lowered the stones on the way to another pass: roll on, and they drop
+      // by themselves once they're over the section
+      if (lowered && ap.kind === 'repeat') this.turn = { section: ap.section, dir: ap.dir, entry: ap.stopAt };
       if (cancel) this.autopilot = null;
     }
 
-    if (input.wasKeyPressed('backspace')) { this.startRepeat(); return; }
-    if (g.isGrinding) return;
+    if (input.wasKeyPressed('backspace')) { this.turnAround(); return; }
+    if (g.isGrinding || this.turn) return;
     const wTapped = input.wasKeyPressed('w') || input.wasKeyPressed('arrowup');
     if (wTapped) {
       if (g.playTime - this.lastWTap < CRUISE_DOUBLE_TAP && !this.autopilot) this.startCruise(true);
@@ -666,34 +770,142 @@ export class GrindingController {
       if (latched) g.floatingScore.show('NO UNFINISHED SECTION TO CRUISE TO', '#cfe8ff', undefined, undefined, 'low');
       return;
     }
-    this.autopilot = { kind: 'cruise', section: target, stopAt: this.sectionStart(target) + AUTOPILOT_STOP_INTO, latched };
+    this.autopilot = { kind: 'cruise', section: target, stopAt: this.sectionStart(target) + AUTOPILOT_STOP_INTO, dir: 1, latched };
     if (latched) g.floatingScore.show(`CRUISING TO SECTION ${target + 1}  (S to stop)`, '#8ad0ff', undefined, undefined, 'low');
   }
 
-  /** Back up to the start of the section you're working on, ready for another pass */
-  private startRepeat(): void {
+  // -------------------------------------------------------------------------
+  // Grinding both ways (which way and which section: game/turning.ts)
+  // -------------------------------------------------------------------------
+
+  /** A whole section, in metres along the track */
+  private section(i: number): Stretch {
+    const from = this.sectionStart(i);
+    return { from, to: from + GAME_SECTION_LENGTH };
+  }
+
+  /** The part of a section that can be ground: a switch takes up its last 5 m */
+  private workable(i: number): Stretch {
+    const s = this.section(i);
+    const sw = this.game.world.hazards?.onSwitch(s.to - 2.5);
+    return sw ? { from: s.from, to: sw.from - 0.5 } : s;
+  }
+
+  /** What the turn-around key would do right now (null = nothing to go back to) */
+  private planTurn(cutting: boolean): TurnPlan | null {
+    const g = this.game;
+    return planTurn({
+      pos: g.grinderPosition, heading: this.cutDir, cutting,
+      current: g.track.getSectionIndex(g.grinderPosition), home: this.home,
+      done: g.session.segmentCompleted,
+      section: (i) => this.section(i), workable: (i) => this.workable(i),
+    });
+  }
+
+  /** One more pass on a section, if enough of it was cut to call it one */
+  private countPass(sec: number): void {
+    const s = this.game.session;
+    if (sec < 0 || s.passMetres[sec] < MIN_PASS_METRES) return;
+    s.segmentPasses[sec]++;
+    s.passMetres[sec] = 0;
+  }
+
+  /** The stones just came down: which way do they cut, and which section is it? */
+  private stonesDown(sec: number): void {
+    const g = this.game;
+    if (this.dropAfterTurn) {
+      this.dropAfterTurn = false; // (the turn already chose the direction)
+    } else {
+      const open = sec >= 0 && !g.session.segmentCompleted[sec];
+      this.cutDir = cutDirection({
+        speed: g.grinderSpeed, pos: g.grinderPosition, last: this.cutDir,
+        sameSection: sec === this.home, stretch: open ? this.workable(sec) : null,
+      });
+    }
+    if (sec >= 0) this.home = sec;
+    this.sWaitRelease = this.cutDir < 0 && (g.input.isKeyDown('s') || g.input.analog.throttle < 0);
+  }
+  /** The stones are about to drop at the end of a turn */
+  private dropAfterTurn = false;
+
+  /**
+   * The turn-around key. Grinding (or SPACE held): the stones lift, the train
+   * reverses, and they drop again by themselves. Stones up: the autopilot
+   * lines up at the nearer end of the section, ready for another pass.
+   */
+  private turnAround(): void {
     const g = this.game;
     const s = g.session;
-    const pos = g.grinderPosition;
-    // The section the stones last cut in, if you're still on it or just past
-    // its end; otherwise the section under the stones
-    const last = this.lastGroundSection;
-    const sec = last >= 0 && pos >= this.sectionStart(last) && pos <= this.sectionStart(last + 1) + 25
-      ? last : g.track.getSectionIndex(pos);
-    if (sec < 0) {
-      g.floatingScore.show('NOT ON A SECTION — NOTHING TO BACK UP TO', '#cfe8ff', undefined, undefined, 'low');
-      return;
-    }
-    if (s.segmentCompleted[sec]) {
+    const cutting = this.stonesWanted && !this.waitRelease;
+    // (pressed again halfway through a turn: turn back)
+    const plan = this.planTurn(cutting);
+    if (!plan) {
+      const sec = g.track.getSectionIndex(g.grinderPosition);
+      if (sec < 0) {
+        g.floatingScore.show('NOT ON A SECTION — NOTHING TO GO BACK TO', '#cfe8ff', undefined, undefined, 'low');
+        return;
+      }
       const ahead = s.segmentCompleted.findIndex((d, i) => !d && i > sec);
       g.floatingScore.show(`SECTION ${sec + 1} IS DONE${ahead >= 0 ? ' — double-tap W to cruise to the next' : ''}`,
         '#7dff8a', undefined, undefined, 'low');
       return;
     }
-    // Toggle-grind players: lift the stones for them
-    this.grindLatched = false;
-    this.autopilot = { kind: 'repeat', section: sec, stopAt: this.sectionStart(sec) + AUTOPILOT_STOP_INTO, latched: true };
-    g.floatingScore.show(`BACKING UP FOR PASS ${(s.segmentPasses[sec] || 0) + 1}`, '#8ad0ff', undefined, undefined, 'low');
+    this.countPass(plan.section);
+    const passes = s.segmentPasses[plan.section] || 0;
+    if (cutting) {
+      this.autopilot = null;
+      this.turn = plan;
+      this.cutDir = plan.dir;
+      g.floatingScore.show(passes > 0 ? `TURNING AROUND — PASS ${passes + 1}` : 'TURNING AROUND', '#8ad0ff', undefined, undefined, 'low');
+      return;
+    }
+    this.autopilot = { kind: 'repeat', section: plan.section, stopAt: plan.entry, dir: plan.dir, latched: true };
+    // (already there: "ready" shows straight away, no need to say both)
+    if (Math.abs(plan.entry - g.grinderPosition) < 3) return;
+    g.floatingScore.show(passes > 0 ? `LINING UP FOR PASS ${passes + 1}` : `LINING UP ON SECTION ${plan.section + 1}`,
+      '#8ad0ff', undefined, undefined, 'low');
+  }
+
+  /**
+   * Turning around with SPACE held: brake, pull away the other way, and drop
+   * the stones once it's rolling at grinding speed over the section. If the
+   * train had rolled past the end, it hurries back first.
+   */
+  private driveTurn(dt: number, maxSpeed: number): void {
+    const g = this.game;
+    const { dir, section } = this.turn!;
+    const { from, to } = this.workable(section);
+    const pos = g.grinderPosition;
+    // Metres still to go before the stones are over the section
+    const gap = Math.max(0, dir > 0 ? from - pos : pos - to);
+    const grindSpeed = g.grindSpeedSetting;
+    // (v² = grinding speed² + 2 · brake · distance: down to grinding speed right at the edge)
+    const want = dir * Math.min(this.crewLimit(dir, maxSpeed), approachSpeedLimit(grindSpeed, TURN_ACCEL, gap));
+    const step = TURN_ACCEL * dt;
+    g.grinderSpeed = want > g.grinderSpeed ? Math.min(want, g.grinderSpeed + step) : Math.max(want, g.grinderSpeed - step);
+    if (gap <= 0 && g.grinderSpeed * dir >= grindSpeed * TURN_DROP_AT) {
+      this.turn = null;
+      this.dropAfterTurn = true;
+    }
+  }
+
+  /**
+   * A section passed while grinding backward. Carrying on would grind the
+   * finished track behind it, so the stones lift. With SPACE still held the
+   * train rolls forward to the next section if that one needs work;
+   * otherwise it stops, and SPACE has to be pressed again.
+   */
+  private leaveFinished(sec: number): void {
+    const next = sec + 1;
+    const g = this.game;
+    if (next < g.sectionCount && !g.session.segmentCompleted[next]
+        && this.sectionStart(next) - g.grinderPosition <= TURN_REACH) {
+      this.turn = { section: next, dir: 1, entry: this.sectionStart(next) + AUTOPILOT_STOP_INTO };
+    } else {
+      this.waitRelease = true;
+      this.grindLatched = false;
+    }
+    this.cutDir = 1;
   }
 
   /**
@@ -716,18 +928,7 @@ export class GrindingController {
     }
     const gap = stopAt - pos;
     const dir = Math.sign(gap) || 1;
-    let limit = dir > 0 ? maxSpeed : reverseMax;
-    // Work crews: be at the crew speed (with a margin) before the consist reaches them
-    const safe = WORK_ZONE_SPEED * 0.85;
-    for (const c of g.world.crews?.crews ?? []) {
-      const zoneFrom = c.dist - WORK_ZONE_HALF, zoneTo = c.dist + WORK_ZONE_HALF;
-      const front = dir > 0 ? pos + CONSIST_FRONT : pos - CONSIST_REAR;
-      const rear = dir > 0 ? pos - CONSIST_REAR : pos + CONSIST_FRONT;
-      const passed = dir > 0 ? rear > zoneTo : rear < zoneFrom;
-      if (passed) continue;
-      const until = dir > 0 ? zoneFrom - front : front - zoneTo;
-      limit = Math.min(limit, until <= 0 ? safe : approachSpeedLimit(safe, AUTOPILOT_BRAKE, until));
-    }
+    const limit = this.crewLimit(dir, dir > 0 ? maxSpeed : reverseMax);
 
     // Arrived: stop on the spot
     if (Math.abs(gap) < 0.15 && Math.abs(g.grinderSpeed) < 1.2) {
@@ -738,10 +939,12 @@ export class GrindingController {
       // W held right now (hold-to-cruise)? Then it does nothing until it's
       // let go, so the grinder doesn't roll straight on past the stop
       this.wWaitRelease = g.input.isKeyDown('w') || g.input.isKeyDown('arrowup');
-      const s = g.session;
-      const passes = s.segmentPasses[ap.section] || 0;
+      // Ready to grind from here, the way it was lined up
+      this.cutDir = ap.dir;
+      this.home = ap.section;
+      const passes = g.session.segmentPasses[ap.section] || 0;
       g.floatingScore.show(ap.kind === 'repeat'
-        ? `READY FOR PASS ${passes + 1} — hold SPACE`
+        ? `READY${passes > 0 ? ` FOR PASS ${passes + 1}` : ''} — hold ${keyLabel(boundKey(getSettings().keymap, ' '))}`
         : `SECTION ${ap.section + 1} — READY TO GRIND`, '#7dff8a', undefined, undefined, 'low');
       return;
     }
@@ -749,6 +952,22 @@ export class GrindingController {
     g.grinderSpeed = want > g.grinderSpeed
       ? Math.min(want, g.grinderSpeed + (g.grinderSpeed < 0 ? brake : accel) * dt)
       : Math.max(want, g.grinderSpeed - (g.grinderSpeed > 0 ? brake : accel) * dt);
+  }
+
+  /** Work crews: `limit`, or slower if needed to be at the crew speed (with a margin) before the consist reaches them */
+  private crewLimit(dir: number, limit: number): number {
+    const pos = this.game.grinderPosition;
+    const safe = WORK_ZONE_SPEED * 0.85;
+    for (const c of this.game.world.crews?.crews ?? []) {
+      const zoneFrom = c.dist - WORK_ZONE_HALF, zoneTo = c.dist + WORK_ZONE_HALF;
+      const front = dir > 0 ? pos + CONSIST_FRONT : pos - CONSIST_REAR;
+      const rear = dir > 0 ? pos - CONSIST_REAR : pos + CONSIST_FRONT;
+      const passed = dir > 0 ? rear > zoneTo : rear < zoneFrom;
+      if (passed) continue;
+      const until = dir > 0 ? zoneFrom - front : front - zoneTo;
+      limit = Math.min(limit, until <= 0 ? safe : approachSpeedLimit(safe, AUTOPILOT_BRAKE, until));
+    }
+    return limit;
   }
 
   // -------------------------------------------------------------------------
@@ -837,11 +1056,14 @@ export class GrindingController {
       if (clicksR !== 0 || smoothR !== 0 || dpR !== 0) this.offsetSection = sec;
       const offset = Math.abs(g.stoneAngle.right - g.stoneAngle.left) > 0.5
         || Math.abs(g.stonePressure.right - g.stonePressure.left) > 1;
-      if (offset && !g.isGrinding && sec >= 0 && this.offsetSection >= 0 && sec !== this.offsetSection) {
+      // (not while coming back to the same section for another pass)
+      const comingBack = !!this.turn || this.autopilot?.kind === 'repeat';
+      if (offset && !comingBack && !g.isGrinding && sec >= 0 && this.offsetSection >= 0 && sec !== this.offsetSection) {
         g.stoneAngle.right = g.stoneAngle.left;
         g.stonePressure.right = g.stonePressure.left;
         this.offsetSection = -1;
-        g.floatingScore.show('RAILS RE-LINKED', '#cfe8ff', undefined, undefined, 'low');
+        if (!this.relinkSaid) g.floatingScore.show('Both rails move together again', '#cfe8ff', undefined, undefined, 'low');
+        this.relinkSaid = true;
       }
       this.linkedHint(dt, sec);
     }

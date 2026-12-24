@@ -19,9 +19,12 @@ import { RailProfile } from './RailProfile';
 import type { TargetProfile, ProfileDeviation } from '../types/rail';
 import { getPalette, isColorblindMode } from '../ui/palette';
 import { COMPLETION_ACCURACY } from '../game/rules';
+import { backCanvas } from '../ui/backCanvas';
 
 const PADDING = 30;
-const LABEL_COLOR = '#888';
+/** Space on the right for the colour key, so it never sits on top of the curve */
+const KEY_SPACE = 58;
+const LABEL_COLOR = '#a4abc0';
 /** One font for the whole interface (see index.html --ui-font) */
 const FONT = 'Inter, -apple-system, sans-serif';
 const GRID_COLOR = 'rgba(255, 255, 255, 0.08)';
@@ -38,6 +41,8 @@ const Y_SNAP = 0.5;
 export class ProfileRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  /** Copy the finished drawing onto the page (see ui/backCanvas.ts) */
+  private show: () => void;
 
   // Stone contact position
   private stoneX: number = 0;
@@ -68,7 +73,7 @@ export class ProfileRenderer {
 
   constructor(canvasId: string) {
     this.canvas = document.getElementById(canvasId) as HTMLCanvasElement;
-    this.ctx = this.canvas.getContext('2d')!;
+    ({ ctx: this.ctx, show: this.show } = backCanvas(this.canvas));
   }
 
   /** Simple display: no grid / legend, just the curves and the aim marker (key V) */
@@ -76,10 +81,14 @@ export class ProfileRenderer {
 
   /**
    * The one thing a new player needs: where to aim, and what to do now.
-   *   - a big arrow over the worst spot ("AIM HERE")
-   *   - stone off target: which way to move it ("◀ AIM" / "AIM ▶")
-   *   - stone on target while grinding: "PUSH HARDER" if a deep hump is barely
-   *     being cut, "EASE OFF" if the rail is almost down to the target line
+   *   - stone off target: a yellow arrow over the worst spot ("AIM HERE"), and
+   *     a row of small chevrons running from the stone's marker towards it
+   *   - stone on target: the stone's own marker turns green and says so, or
+   *     says what to do about the pressure while grinding: "PUSH HARDER" if a
+   *     deep hump is barely being cut, "EASE OFF" if the rail is almost down to
+   *     the target line
+   * The labels keep out of each other's way: they sit beside their arrows, on
+   * the side with room.
    */
   private drawGuidance(
     ctx: CanvasRenderingContext2D, current: RailProfile, target: TargetProfile,
@@ -87,34 +96,54 @@ export class ProfileRenderer {
   ): void {
     const worst = this.worstZones[0];
     if (!worst || worst.severity <= target.tolerance * 0.5) return;
-    const wx = toCanvasX(worst.centerX);
-    const top = toCanvasY(minY) + 2;
-    // Arrow over the worst spot
-    ctx.fillStyle = worst.severity < 0 ? '#ff3366' : '#ffd84a';
-    ctx.beginPath();
-    ctx.moveTo(wx, top + 16);
-    ctx.lineTo(wx - 7, top + 6);
-    ctx.lineTo(wx + 7, top + 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.font = `700 9px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText('AIM HERE', wx, top + 3);
+    const pal = getPalette();
+    const wx = toCanvasX(worst.centerX), sx = toCanvasX(this.stoneX);
+    const top = toCanvasY(minY);
+    const onTarget = this.stoneVisible && Math.abs(this.stoneX - worst.centerX) <= 3;
+    ctx.font = `800 10px ${FONT}`;
 
-    if (!this.stoneVisible) return;
-    const sx = toCanvasX(this.stoneX);
-    const off = Math.abs(this.stoneX - worst.centerX);
-    let cue = '';
-    if (off > 3) cue = sx < wx ? 'AIM ▶' : '◀ AIM';
-    else if (this.stoneGrinding) {
-      const dev = current.getDeviationAtX(this.stoneX, target);
-      if (dev < target.tolerance * 1.5) cue = 'EASE OFF';
-      else if (dev > target.tolerance * 4 && this.stonePressure < 55) cue = 'PUSH HARDER';
+    if (onTarget) {
+      let cue = 'ON TARGET', color = pal.good;
+      if (this.stoneGrinding) {
+        const dev = current.getDeviationAtX(this.stoneX, target);
+        if (dev < target.tolerance * 1.5) { cue = 'EASE OFF'; color = '#ff9a6a'; }
+        else if (dev > target.tolerance * 4 && this.stonePressure < 55) { cue = 'PUSH HARDER'; color = '#ffffff'; }
+      }
+      // The stone's marker again, in green
+      ctx.fillStyle = pal.good;
+      ctx.beginPath();
+      ctx.moveTo(sx, top - 1); ctx.lineTo(sx - 9, top - 14); ctx.lineTo(sx + 9, top - 14);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = color;
+      const right = sx < width * 0.42; // (the plot's middle: the colour key is on the right)
+      ctx.textAlign = right ? 'left' : 'right';
+      ctx.fillText(cue, sx + (right ? 13 : -13), top - 4);
+      return;
     }
-    if (!cue) return;
-    ctx.font = `700 11px ${FONT}`;
-    ctx.fillStyle = cue === 'EASE OFF' ? '#ff8a5a' : '#ffffff';
-    ctx.fillText(cue, width / 2, toCanvasY(minY) + 30);
+
+    // Arrow over the worst spot, label on the side away from the stone
+    const y = top + 9;
+    ctx.fillStyle = '#ffd84a';
+    ctx.beginPath();
+    ctx.moveTo(wx, y + 9); ctx.lineTo(wx - 7, y - 2); ctx.lineTo(wx + 7, y - 2);
+    ctx.closePath(); ctx.fill();
+    // (short on room between the arrow and the edge: just "AIM". The words sit
+    // above the rail line, level with the arrow's top)
+    const right = wx > sx;
+    const space = right ? width - KEY_SPACE - wx : wx - 4;
+    ctx.textAlign = right ? 'left' : 'right';
+    ctx.fillText(space < 66 ? 'AIM' : 'AIM HERE', wx + (right ? 11 : -11), y + 2);
+
+    // Chevrons from the stone's marker towards it
+    if (!this.stoneVisible || Math.abs(wx - sx) < 24) return;
+    const dir = Math.sign(wx - sx);
+    ctx.strokeStyle = 'rgba(255, 216, 74, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = sx + dir * 17, k = 0; k < 3 && (wx - x) * dir > 4; x += dir * 8, k++) {
+      ctx.moveTo(x - dir * 2.5, top - 12); ctx.lineTo(x + dir * 1.5, top - 8); ctx.lineTo(x - dir * 2.5, top - 4);
+    }
+    ctx.stroke();
   }
 
   /** Set the worst deviation zones for pulsing highlights */
@@ -186,6 +215,7 @@ export class ProfileRenderer {
     this.lastProfile = current;
     this.lastDrawTime = now;
     this.drawNow(current, target, now, elapsed);
+    this.show();
   }
 
   private drawNow(current: RailProfile, target: TargetProfile | undefined, now: number, elapsed: number): void {
@@ -213,7 +243,7 @@ export class ProfileRenderer {
     maxY = Math.ceil((maxY + marginY) / Y_SNAP) * Y_SNAP;
     const rangeY = maxY - minY;
 
-    const drawW = width - PADDING * 2;
+    const drawW = width - PADDING - KEY_SPACE;
     const drawH = height - PADDING * 2;
     const toCanvasX = this.mirrored
       ? (x: number) => PADDING + drawW - ((x - bounds.minX) / rangeX) * drawW
@@ -227,6 +257,9 @@ export class ProfileRenderer {
     // How this rail compares with the target (one shared result: read it now)
     const dev = target ? current.compare(target) : null;
     const match = dev ? dev.withinTolerance : 0;
+
+    // The rail itself: shaded steel below the curve
+    this.drawSteel(ctx, current, toCanvasX, toCanvasY, minY, height - PADDING);
 
     // The hump the stone is on, filled green / amber / red (under the curves)
     if (this.stoneVisible && target && dev) this.drawHumpFill(ctx, current, target, dev, toCanvasX, toCanvasY);
@@ -363,6 +396,30 @@ export class ProfileRenderer {
     // Draw labels and legend (detailed display only)
     if (!this.simple) this.drawLabels(ctx, width, current, target);
   }
+
+  /** Fill in the rail head under the curve, light at the top like polished steel */
+  private drawSteel(
+    ctx: CanvasRenderingContext2D, current: RailProfile, toCanvasX: (x: number) => number, toCanvasY: (y: number) => number,
+    minY: number, bottom: number,
+  ): void {
+    const pts = current.points;
+    const top = toCanvasY(minY);
+    if (!this.steel || this.steelTop !== top) { // (made once: it only depends on where the plot starts)
+      this.steel = ctx.createLinearGradient(0, top, 0, bottom);
+      this.steel.addColorStop(0, 'rgba(176, 192, 222, 0.42)');
+      this.steel.addColorStop(1, 'rgba(110, 124, 160, 0.10)');
+      this.steelTop = top;
+    }
+    ctx.fillStyle = this.steel;
+    ctx.beginPath();
+    ctx.moveTo(toCanvasX(pts[0].x), bottom);
+    for (const p of pts) ctx.lineTo(toCanvasX(p.x), Math.min(bottom, toCanvasY(p.y)));
+    ctx.lineTo(toCanvasX(pts[pts.length - 1].x), bottom);
+    ctx.closePath();
+    ctx.fill();
+  }
+  private steel: CanvasGradient | null = null;
+  private steelTop = -1;
 
   /**
    * MATCH bar at the top left: how much of this rail is within tolerance
@@ -582,13 +639,13 @@ export class ProfileRenderer {
     for (let y = Math.ceil(minY / yStep) * yStep; y <= maxY; y += yStep) {
       const cy = toCanvasY(y);
       ctx.moveTo(PADDING, cy);
-      ctx.lineTo(this.canvas.width - PADDING, cy);
+      ctx.lineTo(this.canvas.width - KEY_SPACE, cy);
       ctx.fillText(y.toFixed(yStep < 1 ? 1 : 0), 2, cy + 3);
     }
     ctx.stroke();
 
     // Axis labels
-    ctx.fillStyle = '#666';
+    ctx.fillStyle = '#8890a8';
     ctx.font = `600 8px ${FONT}`;
     ctx.textAlign = 'center';
     const gaugeLabel = this.mirrored ? 'FIELD' : 'GAUGE';
@@ -644,27 +701,16 @@ export class ProfileRenderer {
 
   /** Colour key, top right (drawn into the cached grid image: see drawGridCached) */
   private drawLegend(ctx: CanvasRenderingContext2D, width: number): void {
-    ctx.font = `8px ${FONT}`;
+    ctx.font = `600 9px ${FONT}`;
     ctx.textAlign = 'left';
-
-    let legendY = 15;
-    const legendRight = this.mirrored; // mirrored = right rail, put legend on far right
-    const legendX = legendRight ? width - 10 : width - 55;
-    ctx.textAlign = legendRight ? 'right' : 'left';
+    let y = PADDING + 6;
+    const x = width - KEY_SPACE + 9;
     const drawLegend = (color: string, label: string) => {
-      if (legendRight) {
-        ctx.fillStyle = LABEL_COLOR;
-        ctx.fillText(label, legendX - 9, legendY);
-        ctx.fillStyle = color;
-        ctx.fillRect(legendX - 6, legendY - 6, 6, 6);
-      } else {
-        ctx.fillStyle = color;
-        ctx.fillRect(legendX, legendY - 6, 6, 6);
-        ctx.fillStyle = LABEL_COLOR;
-        ctx.textAlign = 'left';
-        ctx.fillText(label, legendX + 9, legendY);
-      }
-      legendY += 11;
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.roundRect(x, y - 7, 7, 7, 2); ctx.fill();
+      ctx.fillStyle = LABEL_COLOR;
+      ctx.fillText(label, x + 11, y);
+      y += 14;
     };
 
     drawLegend(getPalette().target, 'Target');
@@ -694,7 +740,7 @@ export class ProfileRenderer {
     const sep = '  ·  ';
     // Each wording is a list of [text, colour] pieces (over-grinds in red)
     type Piece = [string, string];
-    const grey = LABEL_COLOR, red = getPalette().over;
+    const grey = LABEL_COLOR, red = '#ff7d9c'; // (lighter than the curve's red: small text needs it)
     const wordings: Piece[][] = [
       [[`Metal ${mm}`, grey], ...(pass > 0 ? [[`${sep}Pass ${pass}`, grey] as Piece] : []), ...(over > 0 ? [[`${sep}Over-ground ${over}`, red] as Piece] : [])],
       [[mm, grey], ...(pass > 0 ? [[`${sep}Pass ${pass}`, grey] as Piece] : []), ...(over > 0 ? [[`${sep}Over ×${over}`, red] as Piece] : [])],

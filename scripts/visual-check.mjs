@@ -65,6 +65,9 @@ page.on('pageerror', (e) => errors.push(String(e)));
 // Same random scenery every run
 await page.addInitScript(() => {
   let a = 12345;
+  // Called again right before each world is built: how many random numbers the
+  // game has used by then depends on timing, which used to move the scenery
+  window.reseedRandom = () => { a = 12345; };
   Math.random = () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 });
@@ -72,7 +75,7 @@ await page.addInitScript(() => {
 let failed = 0;
 try {
   await page.goto(url);
-  await page.click('#title-screen');
+  await page.click('#title-screen', { position: { x: 6, y: 200 } });
   await page.waitForFunction(() => !!window.game);
   for (const sc of SCENES) {
     await page.evaluate(async (sc) => {
@@ -86,6 +89,7 @@ try {
       g.jobSelect.hide();
       g.isFirstJob = false;
       g.currentJob = JOBS[sc.job];
+      window.reseedRandom();
       g.rebuildForJob(JOBS[sc.job]);
       document.getElementById('report-start-btn')?.click();
       g.gameStarted = true;
@@ -120,6 +124,12 @@ try {
         });
       }
       await new Promise((r) => setTimeout(r, 3000));
+      // On a busy computer the loading tip can still be up after 3 seconds:
+      // wait until it's gone, so it never ends up in a picture (10 s at most)
+      if (g.hud.loadingTipTime >= 0) {
+        for (let i = 0; i < 100 && g.hud.loadingTipTime >= 0; i++) await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 500)); // its fade-out
+      }
       if (sc.hud === 'results') {
         // Finish every section and open the results screen (one delayed train,
         // so the "why stars were lost" panel has something to say)

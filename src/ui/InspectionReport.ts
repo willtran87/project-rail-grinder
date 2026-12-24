@@ -95,24 +95,23 @@ const DEFECT_NAMES = [
   'Field Side Wear',
 ];
 
+/** Status colours: good / so-so / bad (the same ones as everywhere else) */
+const GOOD = '#6ee07a', FAIR = '#ffb938', BAD = '#ff6a5c';
+const SEVERITY: Record<string, string> = { CRITICAL: BAD, MODERATE: FAIR, LIGHT: '#d8cc68', GOOD };
+/** Rail quality (0-100) as a number with a little bar */
+const rqiHTML = (value: number, good = 70, fair = 40): string =>
+  `<span class="rqi" style="--c: ${value > good ? GOOD : value > fair ? FAIR : BAD}; --v: ${value.toFixed(0)}%;">${value.toFixed(0)}</span>`;
+/** One figure with its name above it */
+const stat = (name: string, value: string, color = '#fff'): string =>
+  `<div class="stat"><span>${name}</span><b style="color: ${color};">${value}</b></div>`;
+
 export class InspectionReport {
   private overlay: HTMLElement;
 
   constructor() {
     this.overlay = document.createElement('div');
     this.overlay.id = 'report-overlay';
-    this.overlay.style.cssText = `
-      position: absolute;
-      top: 0; left: 0; width: 100%; height: 100%;
-      background: rgba(0, 5, 0, 0.95);
-      display: none;
-      justify-content: center;
-      align-items: flex-start;
-      overflow-y: auto;
-      z-index: 40;
-      font-family: var(--ui-font);
-      color: #ccc;
-    `;
+    // (its look is in index.html, under "Before / after job reports")
     document.body.appendChild(this.overlay);
   }
 
@@ -194,127 +193,77 @@ export class InspectionReport {
     return new Promise((resolve) => {
       let stone: StoneGrade = 'standard';
       let plan = opts.estimate;
-      const rqiColor = report.overallRQI > 70 ? '#44ff44' : report.overallRQI > 40 ? '#ffaa00' : '#ff4444';
+      const rqiColor = report.overallRQI > 70 ? GOOD : report.overallRQI > 40 ? FAIR : BAD;
 
-      let sectionRows = '';
-      for (const sec of report.sections) {
-        const sevColor = sec.severity === 'CRITICAL' ? '#ff4444' :
-                         sec.severity === 'MODERATE' ? '#ffaa00' :
-                         sec.severity === 'LIGHT' ? '#aaaa44' : '#44ff44';
-        const rqiLC = sec.rqiLeft > 70 ? '#44ff44' : sec.rqiLeft > 40 ? '#ffaa00' : '#ff4444';
-        const rqiRC = sec.rqiRight > 70 ? '#44ff44' : sec.rqiRight > 40 ? '#ffaa00' : '#ff4444';
-
-        sectionRows += `
+      const sectionRows = report.sections.map((sec) => `
           <tr>
-            <td style="color: #888;">${sec.index + 1}</td>
-            <td>${sec.defectType}</td>
-            <td style="color: ${sevColor};">${sec.severity}</td>
-            <td style="color: ${rqiLC};">${sec.rqiLeft.toFixed(0)}</td>
-            <td style="color: ${rqiRC};">${sec.rqiRight.toFixed(0)}</td>
-            <td>${sec.deviation.averageDeviation.toFixed(3)}mm</td>
-          </tr>
-        `;
-      }
+            <td>${sec.index + 1}</td>
+            <td style="color: #fff; font-weight: 600;">${sec.defectType}</td>
+            <td><span class="sev" style="--c: ${SEVERITY[sec.severity]};">${sec.severity}</span></td>
+            <td>${rqiHTML(sec.rqiLeft)}</td>
+            <td>${rqiHTML(sec.rqiRight)}</td>
+            <td>${sec.deviation.averageDeviation.toFixed(3)} mm</td>
+          </tr>`).join('');
 
       this.overlay.innerHTML = jargonize(`
-        <div style="max-width: 750px; padding: 30px 40px; margin: 20px auto;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <div style="color: #44ff44; font-size: 11px; letter-spacing: 3px; margin-bottom: 8px;">VISTA INSPECTION SYSTEM</div>
-            <div style="color: #ffaa00; font-size: 16px; margin-bottom: 4px;">PRE-GRIND REPORT</div>
-            <div style="color: #666; font-size: 10px;">TRACK SECTION ANALYSIS</div>
-          </div>
-
-          <div style="display: flex; gap: 20px; margin-bottom: 20px; justify-content: center;">
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 12px 18px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">RAIL QUALITY INDEX</div>
-              <div style="font-size: 24px; color: ${rqiColor}; margin-top: 4px;">${report.overallRQI.toFixed(0)}</div>
-              <div style="font-size: 10px; color: #666;">/ 100</div>
+        <div class="report">
+          <div class="kicker">VISTA INSPECTION SYSTEM</div>
+          <h2>Pre-grind report</h2>
+          <div class="report-cols">
+            <div>
+              <h4>SECTION BY SECTION</h4>
+              <table>
+                <thead><tr><th>Sec</th><th>Damage</th><th>Severity</th><th>RQI left</th><th>RQI right</th><th>Deviation</th></tr></thead>
+                <tbody>${sectionRows}</tbody>
+              </table>
             </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 12px 18px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">TRACK LENGTH</div>
-              <div style="font-size: 18px; color: #fff; margin-top: 4px;">${report.trackLengthFt}</div>
-              <div style="font-size: 10px; color: #666;">FEET</div>
-            </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 12px 18px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">SECTIONS</div>
-              <div style="font-size: 18px; color: #fff; margin-top: 4px;">${report.totalSections}</div>
-              <div style="font-size: 10px; color: #666;">TOTAL</div>
-            </div>
-          </div>
-
-          <div style="display: flex; gap: 12px; margin-bottom: 20px; justify-content: center;">
-            <div style="font-size: 11px;">
-              <span style="color: #ff4444;">&#9632;</span> CRITICAL: <span style="color: #ff4444;">${report.criticalCount}</span>
-            </div>
-            <div style="font-size: 11px;">
-              <span style="color: #ffaa00;">&#9632;</span> MODERATE: <span style="color: #ffaa00;">${report.moderateCount}</span>
-            </div>
-            <div style="font-size: 11px;">
-              <span style="color: #aaaa44;">&#9632;</span> LIGHT: <span style="color: #aaaa44;">${report.lightCount}</span>
-            </div>
-          </div>
-
-          <div style="font-size: 10px; color: #44ff44; letter-spacing: 2px; margin-bottom: 8px;">SECTION BREAKDOWN</div>
-          <table style="width: 100%; border-collapse: collapse; font-size: 10px; line-height: 2.5;">
-            <thead>
-              <tr style="color: #666; border-bottom: 1px solid #333;">
-                <th style="text-align: left; padding: 4px;">SEC</th>
-                <th style="text-align: left;">DEFECT TYPE</th>
-                <th style="text-align: left;">SEVERITY</th>
-                <th style="text-align: left;">RQI L</th>
-                <th style="text-align: left;">RQI R</th>
-                <th style="text-align: left;">DEVIATION</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${sectionRows}
-            </tbody>
-          </table>
-
-          <div style="text-align: center; margin-top: 24px;">
-            <div style="color: #888; font-size: 10px; margin-bottom: 8px;">
-              OBJECTIVE: Grind all sections to RQI > 80
-            </div>
-            ${opts.profileName ? `<div style="color: #8ad0ff; font-size: 10px; margin-bottom: 12px;">TARGET PROFILE: ${opts.profileName.toUpperCase()} — ${opts.profileTip}</div>` : ''}
-            ${opts.notes.map((n) => `<div style="color: #ffcc55; font-size: 10px; margin-bottom: 6px;">${n}</div>`).join('')}
-            <div style="display: flex; gap: 22px; justify-content: center; align-items: flex-start; margin: 14px 0 6px; font-size: 10px; color: #aaa;">
-              <div>
-                <div style="margin-bottom: 6px; letter-spacing: 2px;">STONE GRADE</div>
-                <div id="stone-grades" style="display: flex; gap: 4px;">
-                  ${(['coarse', 'standard', 'fine'] as StoneGrade[]).map((g) => `<button data-grade="${g}" title="${STONE_GRADES[g].desc}"
-                    style="font-family: inherit; font-size: 11px; padding: 6px 10px; cursor: pointer; background: ${g === 'standard' ? '#ffaa00' : '#222'};
-                    color: ${g === 'standard' ? '#000' : '#ccc'}; border: 1px solid #555;">${STONE_GRADES[g].name.toUpperCase()}</button>`).join('')}
-                </div>
-                <div id="stone-desc" style="margin-top: 6px; max-width: 260px; color: #888;">${STONE_GRADES.standard.desc}</div>
+            <div>
+              <div class="stats">
+                ${stat('Rail Quality Index', `${report.overallRQI.toFixed(0)} <small>/ 100</small>`, rqiColor)}
+                ${stat('Track length', `${report.trackLengthFt} <small>ft</small>`)}
+                ${stat('Sections', String(report.totalSections))}
               </div>
-              ${opts.estimate > 0 ? `<div>
-                <div style="margin-bottom: 6px; letter-spacing: 2px;">GRIND PLAN</div>
-                <div style="display: flex; gap: 6px; align-items: center; justify-content: center;">
-                  <button data-plan="-1" style="font-family: inherit; font-size: 10px; width: 26px; cursor: pointer; background:#222; color:#ccc; border:1px solid #555;">−</button>
-                  <span id="plan-value" style="font-size: 12px; color: #fff; min-width: 34px;">${plan}</span>
-                  <button data-plan="1" style="font-family: inherit; font-size: 10px; width: 26px; cursor: pointer; background:#222; color:#ccc; border:1px solid #555;">+</button>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 18px;">
+                <span class="sev" style="--c: ${BAD};">${report.criticalCount} critical</span>
+                <span class="sev" style="--c: ${FAIR};">${report.moderateCount} moderate</span>
+                <span class="sev" style="--c: ${SEVERITY.LIGHT};">${report.lightCount} light</span>
+              </div>
+              <div class="report-note">OBJECTIVE: Grind all sections to RQI > 80</div>
+              ${opts.profileName ? `<div class="report-note" style="color: #9cd4ff;">TARGET PROFILE: ${opts.profileName.toUpperCase()} — ${opts.profileTip}</div>` : ''}
+              ${opts.notes.map((n) => `<div class="report-note" style="color: #ffd482;">${n}</div>`).join('')}
+              <div style="display: flex; flex-wrap: wrap; gap: 18px 26px; margin: 18px 0 20px;">
+                <div>
+                  <h4>STONE GRADE</h4>
+                  <div id="stone-grades" style="display: flex; gap: 6px;">
+                    ${(['coarse', 'standard', 'fine'] as StoneGrade[]).map((g) => `<button data-grade="${g}" title="${STONE_GRADES[g].desc}"
+                      class="btn${g === 'standard' ? ' on' : ''}">${STONE_GRADES[g].name.toUpperCase()}</button>`).join('')}
+                  </div>
+                  <div id="stone-desc" style="margin-top: 7px; font-size: 12px; color: #9aa2c0;">${STONE_GRADES.standard.desc}</div>
                 </div>
-                <div style="margin-top: 6px; max-width: 220px; color: #888;">Passes for the whole job (estimate ${opts.estimate}). Stay within it for a bonus — tighter plans pay more.</div>
-              </div>` : ''}
+                ${opts.estimate > 0 ? `<div style="flex: 1 1 150px;">
+                  <h4>GRIND PLAN</h4>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <button data-plan="-1" class="btn" aria-label="Fewer passes">−</button>
+                    <span id="plan-value" style="font-size: 20px; font-weight: 800; color: #fff; min-width: 34px; text-align: center;">${plan}</span>
+                    <button data-plan="1" class="btn" aria-label="More passes">+</button>
+                  </div>
+                  <div style="margin-top: 7px; font-size: 12px; color: #9aa2c0;">Passes for the whole job (estimate ${opts.estimate}). Stay within it for a bonus — tighter plans pay more.</div>
+                </div>` : ''}
+              </div>
+              <button id="report-start-btn" class="btn btn-primary" style="width: 100%;">BEGIN GRINDING</button>
             </div>
-            <button id="report-start-btn" style="
-              background: #ffaa00; color: #000; border: none;
-              font-family: var(--ui-font); font-size: 10px;
-              padding: 12px 32px; cursor: pointer; margin-top: 8px;
-            ">BEGIN GRINDING</button>
           </div>
         </div>
       `);
 
       this.overlay.style.display = 'flex';
+      this.overlay.scrollTop = 0;
       this.addButtonSounds();
 
       this.overlay.querySelectorAll<HTMLButtonElement>('[data-grade]').forEach((b) => b.addEventListener('click', () => {
         stone = b.dataset.grade as StoneGrade;
         this.overlay.querySelectorAll<HTMLButtonElement>('[data-grade]').forEach((o) => {
-          const on = o === b;
-          o.style.background = on ? '#ffaa00' : '#222';
-          o.style.color = on ? '#000' : '#ccc';
+          o.classList.toggle('on', o === b);
         });
         document.getElementById('stone-desc')!.textContent = STONE_GRADES[stone].desc;
       }));
@@ -343,7 +292,7 @@ export class InspectionReport {
       const p = report.profiles![Number(sel.value)];
       const t = Number(range.value) / 100;
       const W = canvas.width, H = canvas.height;
-      ctx.fillStyle = '#05070a';
+      ctx.fillStyle = '#0c1024';
       ctx.fillRect(0, 0, W, H);
       const all = [...p.before, ...p.after, ...(report.target ?? [])];
       const minX = Math.min(...all.map((q) => q.x)), maxX = Math.max(...all.map((q) => q.x));
@@ -372,10 +321,8 @@ export class InspectionReport {
       const minutes = Math.floor(report.elapsedTime / 60);
       const seconds = Math.floor(report.elapsedTime % 60);
 
-      const rqiBeforeColor = report.rqiBefore > 70 ? '#44ff44' : report.rqiBefore > 40 ? '#ffaa00' : '#ff4444';
-      const rqiAfterColor = report.rqiAfter > 70 ? '#44ff44' : report.rqiAfter > 40 ? '#ffaa00' : '#ff4444';
       const rqiImprovement = report.rqiAfter - report.rqiBefore;
-      const improvColor = rqiImprovement > 0 ? '#44ff44' : '#ff4444';
+      const tone = (rqi: number) => (rqi > 70 ? GOOD : rqi > 40 ? FAIR : BAD);
 
       const starStr = '\u2605'.repeat(report.stars) + '\u2606'.repeat(5 - report.stars);
 
@@ -385,155 +332,97 @@ export class InspectionReport {
                     report.rqiAfter >= 80 ? 'B' :
                     report.rqiAfter >= 70 ? 'C' :
                     report.rqiAfter >= 60 ? 'D' : 'F');
-      const gradeColor = grade === 'S' ? '#ffd84a' : grade.startsWith('A') ? '#44ff44' :
-                         grade === 'B' ? '#88cc44' :
-                         grade === 'C' ? '#ffaa00' : '#ff4444';
+      const gradeColor = grade === 'S' ? '#ffd84a' : grade.startsWith('A') ? GOOD :
+                         grade === 'B' ? '#b4d858' :
+                         grade === 'C' ? FAIR : BAD;
 
-      let sectionRows = '';
-      for (const sec of report.sections) {
-        const rqiLC = sec.rqiLeft > 80 ? '#44ff44' : sec.rqiLeft > 60 ? '#ffaa00' : '#ff4444';
-        const rqiRC = sec.rqiRight > 80 ? '#44ff44' : sec.rqiRight > 60 ? '#ffaa00' : '#ff4444';
-        sectionRows += `
+      const sectionRows = report.sections.map((sec) => `
           <tr>
-            <td style="color: #888;">${sec.index + 1}</td>
-            <td>${sec.defectType}</td>
-            <td style="color: ${rqiLC};">${sec.rqiLeft.toFixed(0)}</td>
-            <td style="color: ${rqiRC};">${sec.rqiRight.toFixed(0)}</td>
-            <td>${sec.deviation.averageDeviation.toFixed(3)}mm</td>
-          </tr>
-        `;
-      }
+            <td>${sec.index + 1}</td>
+            <td style="color: #fff; font-weight: 600;">${sec.defectType}</td>
+            <td>${rqiHTML(sec.rqiLeft, 80, 60)}</td>
+            <td>${rqiHTML(sec.rqiRight, 80, 60)}</td>
+            <td>${sec.deviation.averageDeviation.toFixed(3)} mm</td>
+          </tr>`).join('');
 
       // jargonize: RQI and other railroad words get a hover definition (glossary.ts)
       this.overlay.innerHTML = jargonize(`
-        <div style="max-width: 750px; padding: 30px 40px; margin: 20px auto;">
-          <div style="text-align: center; margin-bottom: 20px;">
-            <div style="color: #44ff44; font-size: 11px; letter-spacing: 3px; margin-bottom: 8px;">GRINDING OPERATION COMPLETE</div>
-            <div style="color: #ffaa00; font-size: 16px; margin-bottom: 4px;">POST-GRIND REPORT</div>
-            <div style="display:flex; justify-content:center; align-items:center; gap: 28px; margin: 14px 0 6px;">
-              <div id="report-grade" style="font-size: 56px; color: ${gradeColor}; text-shadow: 0 0 18px ${gradeColor}55; opacity: 0;">${grade}</div>
-              <div style="text-align:left;">
-                <div id="report-stars" style="font-size: 26px; color: #ffdd00; letter-spacing: 2px;">${[...starStr].map((c) => `<span style="opacity:0">${c}</span>`).join('')}</div>
-                ${report.newBest ? `<div style="font-size: 11px; color: #44ff44; letter-spacing: 3px; margin-top: 4px;">&#9733; NEW PERSONAL BEST &#9733;</div>` : ''}
-                ${report.prevBest && !report.newBest ? `<div style="font-size: 11px; color: #888; margin-top: 4px;">BEST: ${'&#9733;'.repeat(report.prevBest.stars)} · RQI ${report.prevBest.rqi.toFixed(0)}</div>` : ''}
-              </div>
-            </div>
-            ${report.starReasons ? `<div id="report-reasons" class="report-reasons">
-              ${report.starReasons.lines.map((l) => `<div class="reason-line">${l}</div>`).join('')}
-              <div class="reason-tip"><b>Next time:</b> ${report.starReasons.tip}</div>
-            </div>` : ''}
-            <div style="display:inline-grid; grid-template-columns: auto auto; gap: 4px 18px; font-size: 10px; text-align: right; margin: 8px 0 4px;">
-              <span style="color:#888; text-align:left;">CONTRACT</span><span data-count="${report.contractPay ?? report.pay}" style="color:#ddd;">$0</span>
-              <span style="color:#888; text-align:left;">BONUSES</span><span data-count="${report.bonusPay ?? 0}" style="color:#ffd84a;">$0</span>
-              <span style="color:#fff; text-align:left; border-top:1px solid #444; padding-top:4px;">TOTAL</span>
-              <span data-count="${report.pay}" style="color:#44ff44; font-size: 14px; border-top:1px solid #444; padding-top:4px;">$0</span>
-            </div>
-            ${report.perfects !== undefined ? `<div style="font-size: 11px; color: #aaa; margin-top: 6px;">
-              <span style="color:#ffd84a;">${report.perfects}</span> PERFECT PASS${report.perfects === 1 ? '' : 'ES'}
-              &nbsp;·&nbsp; BEST COMBO <span style="color:#ffaa00;">${report.bestCombo ?? 0}</span></div>` : ''}
-          </div>
-
-          ${report.extraHTML ?? ''}
-          <div style="text-align: center; margin: 18px 0 6px;">
-            <button id="report-replay-btn" style="
-              background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid #555;
-              font-family: var(--ui-font); font-size: 10px;
-              padding: 12px 22px; cursor: pointer; margin-right: 10px;
-            ">REPLAY</button>
-            <button id="report-done-btn" style="
-              background: #ffaa00; color: #000; border: none;
-              font-family: var(--ui-font); font-size: 10px;
-              padding: 12px 32px; cursor: pointer;
-            ">${report.nextJobName ? 'NEXT: ' + report.nextJobName.split(' — ')[0].toUpperCase().slice(0, 26) : 'NEXT CONTRACT'} ▶</button>
-            <div style="margin-top: 8px; font-size: 10px; color: #666;">ENTER = next &nbsp; R = replay</div>
-            ${report.boardRank !== undefined && report.boardRank >= 0 ? `
-              <div style="margin: 14px 0 4px; font-size: 11px; color: #ffd84a;">#${report.boardRank + 1} ON THIS ROUTE'S LEADERBOARD — INITIALS:
-                <input id="report-initials" maxlength="3" value="${(localStorage.getItem('last-initials') || 'AAA').replace(/[^A-Z]/gi, '').slice(0, 3)}"
-                  style="width: 52px; text-transform: uppercase; font-family: var(--ui-font); font-size: 11px; background: #000;
-                  color: #ffd84a; border: 1px solid #ffd84a; padding: 4px; text-align: center; margin-left: 6px;"></div>` : ''}
-            ${report.nextGoal ? `<div style="color: #ffcc77; font-size: 10px; margin-top: 12px;">NEXT GOAL: ${report.nextGoal}</div>` : ''}
-            <div style="margin-top: 14px; display: flex; gap: 8px; justify-content: center;">
-              <button id="report-details-btn" style="background: transparent; color: #aaa; border: 1px solid #555;
-                font-family: var(--ui-font); font-size: 11px; padding: 8px 14px; cursor: pointer;">DETAILS ▾</button>
-              ${report.onShare ? `<button id="report-share-btn" style="background: transparent; color: #8ad0ff;
-                border: 1px solid #8ad0ff; font-family: var(--ui-font); font-size: 11px; padding: 8px 14px; cursor: pointer;">📋 SHARE CARD</button>` : ''}
-              ${report.onWatchGhost ? `<button id="report-ghost-btn" style="background: transparent; color: #cfe8ff;
-                border: 1px solid #cfe8ff; font-family: var(--ui-font); font-size: 11px; padding: 8px 14px; cursor: pointer;">▶ WATCH BEST RUN</button>` : ''}
+        <div class="report narrow">
+          <div class="kicker">GRINDING OPERATION COMPLETE</div>
+          <h2>Post-grind report</h2>
+          <div style="display: flex; align-items: center; gap: 22px; margin: 16px 0 18px;">
+            <div id="report-grade" style="flex: none; width: 96px; height: 96px; display: flex; align-items: center; justify-content: center;
+              font-size: 58px; font-weight: 800; line-height: 1; color: ${gradeColor}; border: 5px solid ${gradeColor}; border-radius: 50%;
+              background: ${gradeColor}1c; opacity: 0;">${grade}</div>
+            <div>
+              <div id="report-stars" style="font-size: 38px; line-height: 1.1; color: #ffd22e; letter-spacing: 3px;">${[...starStr].map((c) => `<span style="opacity:0; display: inline-block;">${c}</span>`).join('')}</div>
+              ${report.newBest ? `<div style="font-size: 13px; font-weight: 700; color: ${GOOD}; margin-top: 4px;">&#9733; New personal best</div>` : ''}
+              ${report.prevBest && !report.newBest ? `<div style="font-size: 13px; color: #9aa2c0; margin-top: 4px;">Best: ${'&#9733;'.repeat(report.prevBest.stars)} · RQI ${report.prevBest.rqi.toFixed(0)}</div>` : ''}
+              ${report.perfects !== undefined ? `<div style="font-size: 13px; color: #c8cde0; margin-top: 4px;">
+                <b style="color:#ffd84a;">${report.perfects}</b> perfect pass${report.perfects === 1 ? '' : 'es'}
+                · best combo <b style="color:#ffd84a;">${report.bestCombo ?? 0}</b></div>` : ''}
             </div>
           </div>
-
-          <div id="report-details" style="display: none; margin-top: 18px; border-top: 1px solid #222; padding-top: 18px;">
-          <div style="display: flex; gap: 14px; margin-bottom: 20px; justify-content: center; flex-wrap: wrap;">
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">RQI BEFORE</div>
-              <div style="font-size: 20px; color: ${rqiBeforeColor}; margin-top: 2px;">${report.rqiBefore.toFixed(0)}</div>
-            </div>
-            <div style="text-align: center; padding: 10px 4px; font-size: 20px; color: #888; align-self: center;">&rarr;</div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">RQI AFTER</div>
-              <div style="font-size: 20px; color: ${rqiAfterColor}; margin-top: 2px;">${report.rqiAfter.toFixed(0)}</div>
-            </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">IMPROVEMENT</div>
-              <div style="font-size: 20px; color: ${improvColor}; margin-top: 2px;">${rqiImprovement >= 0.5 ? '+' : ''}${rqiImprovement.toFixed(0)}</div>
-            </div>
-          </div>
-
-          <div style="display: flex; gap: 14px; margin-bottom: 20px; justify-content: center; flex-wrap: wrap;">
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">SECTIONS</div>
-              <div style="font-size: 14px; color: #fff; margin-top: 2px;">${report.sectionsCompleted} / ${report.totalSections}</div>
-            </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">TRACK RESTORED</div>
-              <div style="font-size: 14px; color: #44ff44; margin-top: 2px;">${report.trackRestoredFt} FT</div>
-            </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">TIME</div>
-              <div style="font-size: 14px; color: #fff; margin-top: 2px;">${minutes}:${seconds.toString().padStart(2, '0')}</div>
-            </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">METAL REMOVED</div>
-              <div style="font-size: 14px; color: #fff; margin-top: 2px;">${report.metalRemoved.toFixed(2)}mm</div>
-            </div>
-            <div style="text-align: center; background: rgba(255,255,255,0.03); padding: 10px 16px; border: 1px solid #333;">
-              <div style="font-size: 10px; color: #888; letter-spacing: 2px;">TRAINS DELAYED</div>
-              <div style="font-size: 14px; color: ${report.missedWindows > 0 ? '#ff4444' : '#44ff44'}; margin-top: 2px;">${report.missedWindows}${report.missedWindows > 0 ? ` (-${report.missedWindows}&#9733;)` : ''}</div>
-            </div>
-          </div>
-
-          <div style="font-size: 10px; color: #44ff44; letter-spacing: 2px; margin-bottom: 8px;">FINAL SECTION BREAKDOWN</div>
-          <table style="width: 100%; border-collapse: collapse; font-size: 10px; line-height: 2.5;">
-            <thead>
-              <tr style="color: #666; border-bottom: 1px solid #333;">
-                <th style="text-align: left; padding: 4px;">SEC</th>
-                <th style="text-align: left;">DEFECT TYPE</th>
-                <th style="text-align: left;">RQI L</th>
-                <th style="text-align: left;">RQI R</th>
-                <th style="text-align: left;">DEVIATION</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${sectionRows}
-            </tbody>
-          </table>
-
-          ${report.profiles && report.profiles.length ? `
-          <div style="margin-top: 20px; text-align: center;">
-            <div style="color: #44ff44; font-size: 11px; letter-spacing: 2px; margin-bottom: 8px;">BEFORE / AFTER — LEFT RAIL</div>
-            <canvas id="scrub-canvas" width="420" height="150" style="background:#05070a; border: 1px solid #1d2a1d; max-width: 100%;"></canvas>
-            <div style="display:flex; gap: 10px; justify-content:center; align-items:center; font-size: 10px; color: #888; margin-top: 6px;">
-              SECTION <select id="scrub-section" style="font-family: inherit; font-size: 11px; background:#000; color:#ffcc55; border:1px solid #444;">
-                ${report.profiles.map((_, i) => `<option value="${i}">${i + 1}</option>`).join('')}</select>
-              BEFORE <input id="scrub-t" type="range" min="0" max="100" value="100" style="width: 180px;"> AFTER
-            </div>
+          ${report.starReasons ? `<div id="report-reasons" class="report-reasons">
+            ${report.starReasons.lines.map((l) => `<div class="reason-line">${l}</div>`).join('')}
+            <div class="reason-tip"><b>Next time:</b> ${report.starReasons.tip}</div>
           </div>` : ''}
+          <div class="report-pair"><div class="pay">
+            <span>Contract</span><span data-count="${report.contractPay ?? report.pay}" style="color: #fff; text-align: right;">$0</span>
+            <span>Bonuses</span><span data-count="${report.bonusPay ?? 0}" style="color: #ffd84a; text-align: right;">$0</span>
+            <div class="line"></div>
+            <b style="color: #fff; align-self: center;">Total</b><span class="total" data-count="${report.pay}">$0</span>
+          </div>
+          ${report.extraHTML ?? ''}</div>
+          ${report.boardRank !== undefined && report.boardRank >= 0 ? `
+            <div style="margin-top: 14px; font-size: 13px; font-weight: 600; color: #ffd84a;">#${report.boardRank + 1} on this route's leaderboard. Your initials:
+              <input id="report-initials" maxlength="3" value="${(localStorage.getItem('last-initials') || 'AAA').replace(/[^A-Z]/gi, '').slice(0, 3)}"
+                style="width: 64px; text-transform: uppercase; font: 800 15px var(--ui-font); letter-spacing: 2px; background: rgba(8,11,28,0.7);
+                color: #ffd84a; border: 1px solid #ffd84a; border-radius: 6px; padding: 5px; text-align: center; margin-left: 6px;"></div>` : ''}
+          <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px;">
+            <button id="report-done-btn" class="btn btn-primary" style="flex: 1 1 260px;">${report.nextJobName ? 'NEXT: ' + report.nextJobName.split(' — ')[0].toUpperCase().slice(0, 26) : 'NEXT CONTRACT'} ▶</button>
+            <button id="report-replay-btn" class="btn">REPLAY</button>
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px;">
+            <button id="report-details-btn" class="btn">DETAILS ▾</button>
+            ${report.onShare ? '<button id="report-share-btn" class="btn">📋 SHARE CARD</button>' : ''}
+            ${report.onWatchGhost ? '<button id="report-ghost-btn" class="btn">▶ WATCH BEST RUN</button>' : ''}
+            <span style="margin-left: auto; font-size: 12px; color: #8088a8;">Enter = next · R = replay</span>
+          </div>
+          ${report.nextGoal ? `<div style="color: #ffcc77; font-size: 13px; margin-top: 14px;">Next goal: ${report.nextGoal}</div>` : ''}
 
+          <div id="report-details" style="display: none; margin-top: 20px; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 18px;">
+            <div class="stats">
+              ${stat('RQI before', report.rqiBefore.toFixed(0), tone(report.rqiBefore))}
+              ${stat('RQI after', report.rqiAfter.toFixed(0), tone(report.rqiAfter))}
+              ${stat('Improvement', `${rqiImprovement >= 0.5 ? '+' : ''}${rqiImprovement.toFixed(0)}`, rqiImprovement > 0 ? GOOD : BAD)}
+              ${stat('Sections', `${report.sectionsCompleted} <small>/ ${report.totalSections}</small>`)}
+              ${stat('Track restored', `${report.trackRestoredFt} <small>ft</small>`)}
+              ${stat('Time', `${minutes}:${seconds.toString().padStart(2, '0')}`)}
+              ${stat('Metal removed', `${report.metalRemoved.toFixed(2)} <small>mm</small>`)}
+              ${stat('Trains delayed', `${report.missedWindows}${report.missedWindows > 0 ? ` <small>(-${report.missedWindows}&#9733;)</small>` : ''}`, report.missedWindows > 0 ? BAD : GOOD)}
+            </div>
+            <h4 style="margin-top: 20px;">SECTION BY SECTION</h4>
+            <table>
+              <thead><tr><th>Sec</th><th>Damage</th><th>RQI left</th><th>RQI right</th><th>Deviation</th></tr></thead>
+              <tbody>${sectionRows}</tbody>
+            </table>
+
+            ${report.profiles && report.profiles.length ? `
+            <h4 style="margin-top: 20px;">BEFORE AND AFTER, LEFT RAIL</h4>
+            <canvas id="scrub-canvas" width="600" height="190" style="display: block; width: 100%; background: #0c1024; border-radius: 10px;"></canvas>
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px;">
+              Section <select id="scrub-section" style="font: 700 13px var(--ui-font); background: #0c1024; color: #ffcc55; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; padding: 4px;">
+                ${report.profiles.map((_, i) => `<option value="${i}">${i + 1}</option>`).join('')}</select>
+              <span style="margin-left: auto;">Before</span> <input id="scrub-t" type="range" min="0" max="100" value="100" style="width: 200px; accent-color: #ffb21e;"> After
+            </div>` : ''}
           </div>
         </div>
       `);
 
       this.overlay.style.display = 'flex';
+      document.body.classList.add('results-open'); // (moves the toasts out of the way on phones)
+      this.overlay.scrollTop = 0; // (it remembers how far the briefing was scrolled)
       this.animateResults();
       this.addButtonSounds();
 
@@ -547,6 +436,7 @@ export class InspectionReport {
       });
       // Keyboard: ENTER = next, R = replay (not while typing initials)
       const onKey = (e: KeyboardEvent) => {
+        if (e.repeat) return; // (still holding ENTER from skipping the inspection pass)
         if ((e.target as HTMLElement)?.id === 'report-initials') { if (e.key === 'Enter') finish('next'); return; }
         if (e.key === 'Enter') finish('next');
         else if (e.key === 'r' || e.key === 'R') finish('replay');
@@ -556,6 +446,7 @@ export class InspectionReport {
       const finish = (action: ReportAction) => {
         if (finished) return;
         finished = true;
+        document.body.classList.remove('results-open');
         window.removeEventListener('keydown', onKey);
         const input = document.getElementById('report-initials') as HTMLInputElement | null;
         if (input && report.onInitials) {

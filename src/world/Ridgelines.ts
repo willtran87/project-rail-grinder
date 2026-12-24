@@ -28,13 +28,13 @@ interface RangeLook {
 }
 
 const LOOKS: Record<Region, RangeLook> = {
-  mountain:   { forest: 0x2c4630, rock: 0x6c6a70, snow: 0xf2f5f8, haze: 0x9fb2c8, treeLine: 0.5,  snowLine: 0.66 },
-  forest:     { forest: 0x223e2a, rock: 0x5a6068, snow: 0xeef2f6, haze: 0x93a8b8, treeLine: 0.62, snowLine: 0.74 },
-  appalachia: { forest: 0x35543a, rock: 0x55584c, snow: 0xffffff, haze: 0x8ea4b8, treeLine: 1.2,  snowLine: 9 },
-  coast:      { forest: 0x5a6a38, rock: 0x8a7a58, snow: 0xffffff, haze: 0xb4c4c8, treeLine: 0.55, snowLine: 9 },
-  desert:     { forest: 0x8c6e52, rock: 0x9a6a56, snow: 0xffffff, haze: 0xc8b8ac, treeLine: 0.2,  snowLine: 9 },
-  prairie:    { forest: 0x4a6a3a, rock: 0x6a7060, snow: 0xffffff, haze: 0xb0c0cc, treeLine: 0.7,  snowLine: 9 },
-  city:       { forest: 0x4a6040, rock: 0x6a6a68, snow: 0xffffff, haze: 0xb0b8c0, treeLine: 0.6,  snowLine: 9 },
+  mountain:   { forest: 0x4c7a5a, rock: 0x8c8c98, snow: 0xf2f5f8, haze: 0x9fb2c8, treeLine: 0.5,  snowLine: 0.66 },
+  forest:     { forest: 0x477a54, rock: 0x7c848c, snow: 0xeef2f6, haze: 0x93a8b8, treeLine: 0.62, snowLine: 0.74 },
+  appalachia: { forest: 0x64905c, rock: 0x7c8070, snow: 0xffffff, haze: 0x8ea4b8, treeLine: 1.2,  snowLine: 9 },
+  coast:      { forest: 0x94a25e, rock: 0xb4a27a, snow: 0xffffff, haze: 0xb4c4c8, treeLine: 0.55, snowLine: 9 },
+  desert:     { forest: 0xbc946e, rock: 0xc4866a, snow: 0xffffff, haze: 0xc8b8ac, treeLine: 0.2,  snowLine: 9 },
+  prairie:    { forest: 0x7c9458, rock: 0x8c9080, snow: 0xffffff, haze: 0xb0c0cc, treeLine: 0.7,  snowLine: 9 },
+  city:       { forest: 0x7a9068, rock: 0x8c8c8a, snow: 0xffffff, haze: 0xb0b8c0, treeLine: 0.6,  snowLine: 9 },
 };
 
 /** Layers from nearest to furthest: distance from the track (m), height share, haze */

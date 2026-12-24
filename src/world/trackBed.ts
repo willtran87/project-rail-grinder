@@ -26,10 +26,10 @@ export function getGravelTexture(): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#56514b';
+  ctx.fillStyle = '#6b655d';
   ctx.fillRect(0, 0, size, size);
 
-  const tones = ['#7d786f', '#88827a', '#6f6a63', '#8f897f', '#666059', '#7f7569', '#958e83'];
+  const tones = ['#968f84', '#a39c91', '#878077', '#aea699', '#7d766d', '#998d7e', '#b5ad9f'];
   for (let i = 0; i < 1400; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;

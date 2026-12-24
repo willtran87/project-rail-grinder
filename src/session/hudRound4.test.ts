@@ -88,18 +88,28 @@ describe('prompt bar (#33)', () => {
   it('driving to a section well ahead: drive, cruise (double-tap W), fast travel', () => {
     expect(keys(s({ nextAhead: 90 }))).toEqual(['W drive to the next section', 'W×2 cruise', 'SHIFT hold for fast travel']);
   });
-  it('an unfinished section behind: back up (Backspace) for another pass', () => {
-    expect(keys(s({ canBackUp: true, nextAhead: 80 }))).toEqual(['⌫ back up for another pass', 'W×2 cruise to the next']);
-    expect(keys(s({ canBackUp: true, onUnfinished: true }))[2]).toBe('⌫ back up');
+  it('an unfinished section behind: go back (Backspace) for another pass', () => {
+    expect(keys(s({ turnUseful: true, nextAhead: 80 }))).toEqual(['⌫ go back for another pass', 'W×2 cruise to the next']);
+    expect(keys(s({ turnUseful: true, onUnfinished: true }))[2]).toBe('⌫ line up a full pass');
   });
-  it('gamepad: d-pad for cruise and back up', () => {
-    expect(keys(s({ canBackUp: true, nextAhead: 80, device: 'gamepad' }))).toEqual(['D-PAD ▼ back up for another pass', 'D-PAD ▲ cruise to the next']);
+  it('grinding near the end of a section that needs more: grind back', () => {
+    expect(keys(s({ grinding: true, turnUseful: true }))).toEqual(['⌫ grind back', 'Q/E+U/O aim', 'A/D+J/L pressure']);
+  });
+  it('gamepad: d-pad for cruise and turning around', () => {
+    expect(keys(s({ turnUseful: true, nextAhead: 80, device: 'gamepad' }))).toEqual(['D-PAD ▼ go back for another pass', 'D-PAD ▲ cruise to the next']);
   });
   it('touch: on-screen labels, and tappable buttons for actions without their own button', () => {
     expect(keys(s({ grinding: true, device: 'touch' }))[0]).toBe('L-STICK ◀▶+R-STICK ◀▶ aim');
     expect(keys(s({ onUnfinished: true, device: 'touch' }))[0]).toBe('GRIND grind on/off');
     const fire = promptsFor(s({ eventText: '🔥 FIRE — hold X to spray it', device: 'touch' }));
     expect(fire[0]).toMatchObject({ keys: ['SPRAY'], action: 'x' });
+  });
+  it('touch: near the end of a section only the TURN button shows', () => {
+    expect(keys(s({ grinding: true, turnUseful: true, device: 'touch' }))).toEqual(['TURN grind back']);
+  });
+  it('the retry offer does not hide the usual controls', () => {
+    expect(keys(s({ grinding: true, turnUseful: true, eventText: 'Press Y to retry this section' })))
+      .toEqual(['Y retry the section', '⌫ grind back', 'Q/E+U/O aim']);
   });
   it('never more than three prompts', () => {
     expect(promptsFor(s({ eventText: 'hold X to spray · hold Z to repair · press T · Press Y · SWITCH AHEAD' })).length).toBeLessThanOrEqual(3);

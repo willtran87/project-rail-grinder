@@ -1,112 +1,35 @@
 /**
- * GrindContact - Visual effects at the point where grindstones meet rail.
+ * GrindContact - How brightly the point where grindstones meet rail would
+ * light its surroundings.
  *
- * Creates:
- * 1. How bright the contact area would light its surroundings (GrindEffects
- *    adds it into its one grind-area light). The glowing contact patches
- *    themselves are drawn per stone by SparkSystem.setContactGlow.
- * 2. A trail of "freshly ground" markers behind the grinder showing progress
+ * Not a real light: GrindEffects adds this into its one grind-area light
+ * (every real light costs something on every lit pixel of the whole scene).
+ * The glowing contact patches themselves are drawn per stone by
+ * SparkSystem.setContactGlow, and the rail shows by itself where it has been
+ * ground. (There used to be silver marker plates across the track for that:
+ * at sunset they mirrored the sun as a ball of light under the train.)
  */
 
-import * as THREE from 'three';
-
-/** Most trail markers kept at once (oldest is reused) */
-const TRAIL_MAX = 100;
-
 export class GrindContact {
-  readonly group: THREE.Group;
+  /** Brightness right now: flickers while grinding, then fades out */
+  intensity = 0;
+  private active = false;
 
-  /**
-   * How brightly the contact point would light its surroundings. Not a real
-   * light: GrindEffects adds it into its one grind-area light (every real
-   * light costs something on every lit pixel of the whole scene).
-   */
-  readonly contactLight = { position: new THREE.Vector3(), intensity: 0 };
-
-  // Trail markers showing where you've ground: ONE instanced mesh with a
-  // slot per marker, reused in a ring. (It used to add a new mesh — and a new
-  // geometry — every 2 m: up to 100 extra draw calls, and the first one
-  // compiled its shader mid-play, a visible hitch when grinding started.)
-  private trail: THREE.InstancedMesh;
-  private trailCount = 0;   // markers placed so far (capped at TRAIL_MAX)
-  private trailNext = 0;    // ring-buffer slot for the next marker
-  private _trailMatrix = new THREE.Matrix4();
-  private trailMaterial: THREE.MeshStandardMaterial;
-  private lastTrailZ: number = -Infinity;
-
-  private active: boolean = false;
-
-  constructor() {
-    this.group = new THREE.Group();
-
-    // Trail material - bright silver to show ground path
-    this.trailMaterial = new THREE.MeshStandardMaterial({
-      color: 0xddddee,
-      emissive: 0x444455,
-      emissiveIntensity: 0.5,
-      metalness: 0.9,
-      roughness: 0.3,
-      flatShading: true,
-      transparent: true,
-      opacity: 0.8,
-    });
-    this.trail = new THREE.InstancedMesh(new THREE.BoxGeometry(1.8, 0.02, 1.5), this.trailMaterial, TRAIL_MAX);
-    this.trail.count = 0;
-    this.trail.frustumCulled = false; // markers are spread along the track
-    this.group.add(this.trail);
-  }
-
-  /** Activate the contact effect at a position */
-  setActive(position: THREE.Vector3, pressure: number): void {
+  /** The stones are on the rail, pressed down this hard (0..100) */
+  setActive(pressure: number): void {
     this.active = true;
-    this.contactLight.position.copy(position);
-    this.contactLight.position.y += 0.3;
-
-    // Intensity based on pressure
-    const intensity = pressure / 100;
-    this.contactLight.intensity = intensity * 5 + Math.random() * 2; // flicker
-
-    // Leave trail markers every ~2 meters
-    if (Math.abs(position.z - this.lastTrailZ) > 2 || this.lastTrailZ === -Infinity) {
-      this.addTrailMarker(position);
-      this.lastTrailZ = position.z;
-    }
+    this.intensity = (pressure / 100) * 5 + Math.random() * 2; // flicker
   }
 
-  /** Deactivate (not grinding) */
+  /** The stones came up */
   setInactive(): void {
     if (!this.active) return;
     this.active = false;
-    this.contactLight.intensity *= 0.5;
+    this.intensity *= 0.5;
   }
 
-  /** Add a small bright marker on the rail to show where you've ground */
-  private addTrailMarker(position: THREE.Vector3): void {
-    // Oldest marker is reused once all TRAIL_MAX slots are in use
-    this._trailMatrix.makeTranslation(position.x, position.y + 0.01, position.z);
-    this.trail.setMatrixAt(this.trailNext, this._trailMatrix);
-    this.trail.instanceMatrix.needsUpdate = true;
-    this.trailNext = (this.trailNext + 1) % TRAIL_MAX;
-    this.trailCount = Math.min(TRAIL_MAX, this.trailCount + 1);
-    this.trail.count = this.trailCount;
-  }
-
-  /** Fade the contact light when not active. Call each frame. */
+  /** Fade out when not grinding (every frame; same speed at any frame rate) */
   update(dt: number): void {
-    if (!this.active) {
-      this.contactLight.intensity *= 0.85;
-    }
-
-    // Slowly fade the trail's glow over time (all markers share one material,
-    // which used to be faded once per marker: same rate as before)
-    if (this.trailCount > 0) {
-      this.trailMaterial.emissiveIntensity = Math.max(0,
-        this.trailMaterial.emissiveIntensity - 0.02 * dt * this.trailCount);
-    }
-  }
-
-  dispose(): void {
-    this.trail.geometry.dispose();
-    this.trailMaterial.dispose();
+    if (!this.active) this.intensity *= Math.exp(-9.75 * dt);
   }
 }

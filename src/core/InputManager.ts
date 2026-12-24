@@ -13,7 +13,7 @@
  *   (X) spray water (X)      LB  hold the revenue train (T)   RB  change stones (Z)
  *   left stick  ←/→ left stone angle (Q/E),  ↑/↓ left pressure (D/A)
  *   right stick ←/→ right stone angle (U/O), ↑/↓ right pressure (L/J)
- *   d-pad ↑  cruise to the next section     d-pad ↓  back up for another pass
+ *   d-pad ↑  cruise to the next section     d-pad ↓  turn around for another pass
  *
  * The sticks and triggers are ALSO read as smooth analog values (`analog`,
  * below): a small push moves the stone slowly, a full push fast, and the
@@ -217,7 +217,7 @@ export class InputManager {
       if (ax(2) < -DEAD) next.add('u'); else if (ax(2) > DEAD) next.add('o');
       if (ax(3) < -DEAD) next.add('l'); else if (ax(3) > DEAD) next.add('j');
       if (btn(12)) next.add('cruise');     // d-pad up: cruise to the next section
-      if (btn(13)) next.add('backspace');  // d-pad down: back up for another pass
+      if (btn(13)) next.add('backspace');  // d-pad down: turn around for another pass
       // Smooth values (screen "up" is a negative axis value, so flip Y)
       const trig = (i: number) => (p.buttons[i] ? p.buttons[i].value : 0);
       this.analog = {

@@ -30,7 +30,7 @@ const SHOT_SECONDS = 6.5;
 const CHASE = { behind: -8, side: 16, height: 2.4, lookAhead: 9, lookSide: 0, lookHeight: 1.3 };
 
 /**
- * Keeping the chase camera out of the scenery (see keepChaseClear):
+ * Keeping the chase camera out of the scenery (see keepClear):
  *   CLEARANCE  headroom it wants above the ground / a hill (m)
  *   MAX_LIFT   a bump lower than this: just rise over it (m)
  *   MIN_SIDE   closest it steps in toward the track (m): inside a tunnel's bore
@@ -98,10 +98,34 @@ export class CameraController {
   /**
    * How high anything solid reaches at a world spot (x, z → metres): the
    * ground (cutting banks, hills) or a tunnel's hill. WorldBuilder sets it
-   * when it builds a world. The chase view uses it so the camera never ends
-   * up inside a bank or a hillside (it lifts a little, or steps in closer).
+   * when it builds a world. The chase and side views use it so the camera
+   * never ends up inside a bank or a hillside (it lifts a little, or steps in closer).
    */
   solidHeightAt: ((x: number, z: number) => number) | null = null;
+
+  /** Real time (ms) of the last shake step: a hit-stop slows the world, not the jolt */
+  private lastShakeAt = 0;
+
+  /**
+   * Screen shake: a quick smooth wobble (two waves whose rhythms never line up).
+   *
+   * It used to jump to a new random spot every frame. With the small steady
+   * rumble while grinding, that nudged the whole picture by about half a game
+   * pixel 60 times a second, so every edge shimmered and smooth 60 fps looked
+   * like stutter. The wobble moves just as far, but reads as a heavy machine.
+   * It also fades by time, not per frame, so it's the same on every screen.
+   */
+  private applyShake(): void {
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.lastShakeAt) / 1000);
+    this.lastShakeAt = now;
+    if (this.shakeAmount <= 0.001) return;
+    const t = (now / 1000) * Math.PI * 2;
+    const reach = this.shakeAmount * 0.5;
+    this.camera.position.x += reach * (0.6 * Math.sin(t * 5.3) + 0.4 * Math.sin(t * 8.9 + 1.7));
+    this.camera.position.y += reach * (0.6 * Math.sin(t * 6.1 + 0.8) + 0.4 * Math.sin(t * 9.7 + 4.1));
+    this.shakeAmount *= Math.exp(-6.3 * dt); // (0.9 per frame at 60 fps)
+  }
 
   /** "In the groove" wanted (0/1) and the eased amount the chase view uses */
   private flowTarget = 0;
@@ -187,7 +211,7 @@ export class CameraController {
         look.copy(lookPt.position).addScaledVector(lookPt.right, CHASE.lookSide);
         look.y += CHASE.lookHeight;
         // Deep cutting or tunnel hill where the camera wants to be? Lift or step in.
-        this.keepChaseClear(track, clamp, grinderPosition + CHASE.behind - back * 6 + fl * 1.5, side, speed, pos);
+        this.keepClear(track, clamp, grinderPosition + CHASE.behind - back * 6 + fl * 1.5, -side, speed, pos);
         break;
       }
       case 'side':
@@ -199,6 +223,7 @@ export class CameraController {
           pos.y += 2.2;
           look.copy(sidePt.position);
           look.y += 1.2;
+          this.keepClear(track, clamp, grinderPosition + 6, 13, speed, pos);
         }
         break;
       case 'cab': {
@@ -249,11 +274,7 @@ export class CameraController {
     this.smoothTarget.lerp(look, lerp);
     this.camera.position.copy(this.smoothPos);
 
-    if (this.shakeAmount > 0.001) {
-      this.camera.position.x += (Math.random() - 0.5) * this.shakeAmount;
-      this.camera.position.y += (Math.random() - 0.5) * this.shakeAmount;
-      this.shakeAmount *= 0.9; // decay
-    }
+    this.applyShake();
     if (this.punchAmount > 0.01) {
       this._pos.subVectors(this.smoothTarget, this.camera.position).normalize();
       this.camera.position.addScaledVector(this._pos, this.punchAmount);
@@ -266,8 +287,9 @@ export class CameraController {
   }
 
   /**
-   * Chase view: make sure the camera spot `pos` (which is `side` metres out
-   * to the left of track distance `d`) is not inside the ground or a hill.
+   * Chase and side views: make sure the camera spot `pos` (`lateral` metres to
+   * the right of track distance `d`, negative = left) is not inside the ground
+   * or a hill.
    *   - clear already: nothing to do
    *   - a small bump (under MAX_LIFT): rise over it
    *   - a bank or a tunnel hill: step in toward the track, 1.5 m at a time,
@@ -278,17 +300,19 @@ export class CameraController {
    * the camera moves aside BEFORE the grinder carries it into a hillside.
    * The usual smoothing (the lerp in update) makes every move a glide.
    */
-  private keepChaseClear(track: RailTrack, clamp: (d: number) => number, d: number, side: number,
-                         speed: number, pos: THREE.Vector3): void {
+  private keepClear(track: RailTrack, clamp: (d: number) => number, d: number, lateral: number,
+                    speed: number, pos: THREE.Vector3): void {
     const solid = this.solidHeightAt;
     if (!solid) return;
     const ahead = 5 + Math.abs(speed) * 0.6;
+    const side = Math.abs(lateral);
+    const dir = Math.sign(lateral);
     /** The highest solid point near the camera spot `s` metres out (plus headroom) */
     const needAt = (s: number): number => {
       let top = -Infinity;
       for (const dd of [-3, 0, ahead]) {
         const p = track.getTrackPoint(clamp(d + dd));
-        top = Math.max(top, solid(p.position.x - p.right.x * s, p.position.z - p.right.z * s));
+        top = Math.max(top, solid(p.position.x + dir * p.right.x * s, p.position.z + dir * p.right.z * s));
       }
       return top + CHASE_CLEAR.CLEARANCE;
     };
@@ -299,15 +323,15 @@ export class CameraController {
     // hands out recycled objects, so copy what we need out of it first.
     const camPt = track.getTrackPoint(clamp(d));
     const cx = camPt.position.x, cy = camPt.position.y, cz = camPt.position.z;
-    const rx = camPt.right.x, ry = camPt.right.y, rz = camPt.right.z;
+    const rx = camPt.right.x * dir, ry = camPt.right.y * dir, rz = camPt.right.z * dir;
     // On a banked curve "right" tilts, so a spot further out sits lower (or
     // higher): work out the height the camera had at the rail (h0) first
-    const h0 = pos.y - cy + ry * side;
+    const h0 = pos.y - cy - ry * side;
     for (let s = side - CHASE_CLEAR.STEP; ; s -= CHASE_CLEAR.STEP) {
       s = Math.max(s, CHASE_CLEAR.MIN_SIDE); // the last try is right at MIN_SIDE
-      const y = cy + h0 - ry * s;
+      const y = cy + h0 + ry * s;
       if (needAt(s) <= y) {
-        pos.set(cx - rx * s, y, cz - rz * s);
+        pos.set(cx + rx * s, y, cz + rz * s);
         return;
       }
       if (s === CHASE_CLEAR.MIN_SIDE) break;
@@ -425,39 +449,112 @@ export class CameraController {
    * End-of-job vista: crane up and back from the consist until the whole
    * restored line is in view. t: 0..1 through the shot.
    */
-  updateVista(track: RailTrack, fromDist: number, toDist: number, consistDist: number, t: number): void {
+  updateVista(track: RailTrack, fromDist: number, consistDist: number, t: number): void {
     const len = track.totalLength;
     const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
     const e = t * t * (3 - 2 * t); // ease in-out
+    if (t < this.vistaT) { this.vistaFrom.copy(this.camera.position); this.vistaLookFrom.copy(this.smoothTarget); }
+    this.vistaT = t;
     const c = track.getTrackPoint(clamp(consistDist));
     // Look back down the line just ground (but not so far the fog hides it)
     const back = track.getTrackPoint(clamp(Math.max(fromDist, consistDist - 90)));
-    void toDist;
     this._pos.copy(c.position).addScaledVector(c.forward, 14 + e * 22).addScaledVector(c.right, -6 - e * 18);
     this._pos.y += 3 + e * 24;
     this._look.copy(c.position).lerp(back.position, e * 0.8);
+    // Leave from wherever the inspection pass left the camera (no jump)
+    const join = Math.min(1, t / 0.45);
+    const j = join * join * (3 - 2 * join);
+    this._pos.lerpVectors(this.vistaFrom, this._pos, j);
+    this._look.lerpVectors(this.vistaLookFrom, this._look, j);
     this.camera.position.copy(this._pos);
     this.camera.lookAt(this._look);
     this.smoothPos.copy(this._pos);
     this.smoothTarget.copy(this._look);
   }
 
-  /** Cinematic camera for the inspection pass: a slow low orbit around the grinder */
-  updateInspection(track: RailTrack, grinderPosition: number, timer: number): void {
-    const len = track.totalLength;
-    const tp = track.getTrackPoint(Math.min(grinderPosition, len - 0.1));
-    const ahead = track.getTrackPoint(Math.min(grinderPosition + 10, len - 1));
+  private vistaT = 1;
+  private vistaFrom = new THREE.Vector3();
+  private vistaLookFrom = new THREE.Vector3();
 
-    const phase = timer * 0.3;
-    const radius = 6;
-    const camX = tp.position.x + Math.sin(phase) * radius + tp.right.x * Math.cos(phase) * radius;
-    const camZ = tp.position.z + Math.cos(phase) * radius + tp.right.z * Math.cos(phase) * radius;
-
-    this.camera.position.set(camX, 1.5 + Math.sin(timer * 0.5) * 0.5, camZ);
-    this.camera.lookAt(ahead.position.x, 0.2, ahead.position.z);
-
-    // Keep the smoothed state in sync so gameplay camera resumes without a jump
-    this.smoothPos.copy(this.camera.position);
-    this.smoothTarget.set(ahead.position.x, 0.2, ahead.position.z);
+  /** The inspection pass is about to start: forget where the camera was */
+  beginInspection(): void {
+    this.inspectSide = NaN;
+    this.punchAmount = 0;
+    this.shakeAmount = 0;
+    this.vistaT = 1;
   }
+  /** Camera's distance from the track (m, negative = left) and height, eased */
+  private inspectSide = NaN;
+  private inspectHeight = 0;
+
+  /**
+   * The inspection pass: one long tracking shot down the LEFT side of the
+   * consist (the freight passes on the right, and nothing tall stands this
+   * close on the left). It starts behind the last car, low over the gleaming
+   * rails, climbs as it overtakes the grinding cars, and ends ahead of them
+   * looking back. The path is INSPECT_PATH; the camera follows it by
+   * `progress` (0..1), so every route gets the whole shot, long or short.
+   *
+   * (It used to circle the grinding cars at 6 m. The consist is 126 m long,
+   * so the circle went straight through the cars.)
+   */
+  updateInspection(dt: number, track: RailTrack, grinderPosition: number, progress: number, speed: number): void {
+    const len = track.totalLength;
+    const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
+    const [along, side, height, lookAlong, lookHeight] = inspectPathAt(progress);
+    const d = grinderPosition + along;
+    const at = track.getTrackPoint(clamp(d));
+    this._pos.copy(at.position).addScaledVector(at.right, side);
+    this._pos.y = at.position.y + height;
+    this.keepClear(track, clamp, d, side, speed, this._pos);
+    // Ease sideways and up / down only (easing all of it would leave the
+    // camera metres behind at this speed)
+    const tp = track.getTrackPoint(clamp(d));
+    const off = this._look.subVectors(this._pos, tp.position);
+    const wantSide = off.x * tp.right.x + off.z * tp.right.z, wantHeight = off.y;
+    if (Number.isNaN(this.inspectSide)) { this.inspectSide = wantSide; this.inspectHeight = wantHeight; }
+    const k = 1 - Math.exp(-5 * dt);
+    this.inspectSide += (wantSide - this.inspectSide) * k;
+    this.inspectHeight += (wantHeight - this.inspectHeight) * k;
+    this.camera.position.copy(tp.position).addScaledVector(tp.right, this.inspectSide);
+    this.camera.position.y = tp.position.y + this.inspectHeight;
+
+    const look = track.getTrackPoint(clamp(grinderPosition + lookAlong));
+    this._look.copy(look.position);
+    this._look.y += lookHeight;
+    this.camera.lookAt(this._look);
+
+    // Keep the smoothed state in sync so the next camera starts from here
+    this.smoothPos.copy(this.camera.position);
+    this.smoothTarget.copy(this._look);
+  }
+}
+
+/**
+ * The inspection pass's camera path. Each row, evenly spaced in time:
+ *   along     metres ahead of the middle of the consist (it spans -50 .. +76)
+ *   side      metres to the right of the track (negative = left)
+ *   height    above the rails
+ *   lookAlong, lookHeight   the point on the track it looks at
+ */
+const INSPECT_PATH = [
+  [-72, -3.4, 2.0, -30, 0.6],
+  [-58, -5.5, 2.6, -14, 1.0],
+  [-24, -9.5, 4.4, 14, 1.4],
+  [18, -10.5, 5.2, 24, 1.4],
+  [48, -9.5, 3.8, 22, 1.4],
+  [58, -8.0, 3.0, 20, 1.6],
+];
+
+/** The path at `t` (0..1): a smooth curve through the rows (Catmull-Rom) */
+export function inspectPathAt(t: number): number[] {
+  const n = INSPECT_PATH.length - 1;
+  const x = Math.max(0, Math.min(1, t)) * n;
+  const i = Math.min(n - 1, Math.floor(x));
+  const f = x - i;
+  const row = (k: number) => INSPECT_PATH[Math.max(0, Math.min(n, k))];
+  const [a, b, c, d] = [row(i - 1), row(i), row(i + 1), row(i + 2)];
+  return b.map((_, j) => 0.5 * (2 * b[j] + (c[j] - a[j]) * f
+    + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * f * f
+    + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * f * f * f));
 }
