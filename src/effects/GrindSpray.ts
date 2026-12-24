@@ -40,7 +40,7 @@ function makeCloud(count: number, material: THREE.PointsMaterial): Cloud {
 export interface SprayPoint { position: THREE.Vector3; forward: THREE.Vector3; right: THREE.Vector3; side: number }
 
 export class GrindSpray {
-  private chips = makeCloud(CHIPS, new THREE.PointsMaterial({ color: 0x8a7a66, size: 0.07, depthWrite: true }));
+  private chips = makeCloud(CHIPS, new THREE.PointsMaterial({ color: 0x9a8a74, size: 0.045, depthWrite: false }));
   private mist = makeCloud(MIST, new THREE.PointsMaterial({
     color: 0xdfeaf2, size: 0.14, transparent: true, opacity: 0.13, depthWrite: false,
   }));

@@ -26,8 +26,8 @@ export interface SettingsHooks {
 
 type Tab = 'settings' | 'controls' | 'guide' | 'glossary';
 
-const BUTTON = `background: rgba(255,255,255,0.08); color: var(--ui-text, #ddd); border: 1px solid var(--ui-border, #444);
-  font-family: var(--ui-font, sans-serif); font-size: 12px; padding: 6px 12px; border-radius: 4px; cursor: pointer;`;
+const BUTTON = `background-color: rgba(255,255,255,0.08); color: #e6e8f0; border: 1px solid rgba(255,255,255,0.16);
+  border-radius: 8px; padding: 7px 12px; font: 600 12px var(--ui-font); cursor: pointer;`;
 
 export class SettingsMenu {
   private overlay: HTMLElement;
@@ -40,9 +40,9 @@ export class SettingsMenu {
     this.overlay.id = 'settings-menu';
     this.overlay.style.cssText = `
       position: fixed; inset: 0; z-index: 60; display: none; justify-content: center; align-items: center;
-      background: rgba(4,6,12,0.86); font-family: var(--ui-font, sans-serif); color: #e8e8e8;`;
+      background: rgba(10,12,28,0.84); font-family: var(--ui-font, sans-serif); color: #e8e8e8;`;
     this.overlay.innerHTML = `
-      <div style="width: min(560px, 92vw); max-height: 86vh; overflow: auto; background: #10131c;
+      <div style="width: min(560px, 92vw); max-height: 86vh; overflow: auto; background: #1a2040;
         border: 1px solid rgba(255,255,255,0.1); border-radius: 8px; padding: 18px 22px;">
         <div style="display:flex; gap:8px; margin-bottom: 14px; align-items:center;">
           <button data-tab="settings" style="${BUTTON}">SETTINGS</button>
@@ -82,7 +82,7 @@ export class SettingsMenu {
 
   private render(): void {
     this.overlay.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => {
-      b.style.background = b.dataset.tab === this.tab ? 'var(--ui-accent, #e8a020)' : 'rgba(255,255,255,0.08)';
+      b.style.background = b.dataset.tab === this.tab ? '#ffb21e' : 'rgba(255,255,255,0.08)';
       b.style.color = b.dataset.tab === this.tab ? '#000' : 'var(--ui-text, #ddd)';
     });
     if (this.tab === 'settings') this.renderSettings();
@@ -94,11 +94,11 @@ export class SettingsMenu {
   // ---- SETTINGS ----
   private renderSettings(): void {
     const s = getSettings();
-    const section = (title: string) => `<div style="margin: 14px 0 6px; font-size: 10px; letter-spacing: 2px; color: #8a8f9c;">${title}</div>`;
+    const section = (title: string) => `<div style="margin: 14px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: 2px; color: #a8b0cc;">${title}</div>`;
     const row = (label: string, control: string, hint = '') => `
-      <div style="display:flex; align-items:center; gap: 12px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
-        <div style="flex:1; font-size: 13px;">${label}${hint ? `<div style="font-size:10px; color:#7c8290;">${hint}</div>` : ''}</div>${control}</div>`;
-    const slider = (key: keyof Settings) => `<input type="range" min="0" max="1" step="0.05" value="${s[key]}" data-slider="${key}" style="width: 160px;">`;
+      <div style="display:flex; align-items:center; gap: 12px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.08);">
+        <div style="flex:1; font-size: 13px;">${label}${hint ? `<div style="font-size:12px; color:#9aa2c0;">${hint}</div>` : ''}</div>${control}</div>`;
+    const slider = (key: keyof Settings) => `<input type="range" min="0" max="1" step="0.05" value="${s[key]}" data-slider="${key}" style="width: 160px; accent-color: #ffb21e;">`;
     const toggle = (key: keyof Settings) => `<button data-toggle="${key}" style="${BUTTON} min-width: 64px;">${s[key] ? 'ON' : 'OFF'}</button>`;
     const choice = (key: keyof Settings, options: Array<[string | number, string]>) =>
       `<select data-choice="${key}" style="${BUTTON}">${options.map(([v, l]) =>
@@ -184,7 +184,7 @@ export class SettingsMenu {
       ['Drive forward / back', `${k('w')} / ${k('s')}`, 'RT / LT'],
       ['Fast travel (not grinding)', `hold ${k('shift')}`, '(B)'],
       ['Cruise to the next section', `double-tap ${k('w')} (or hold ${k('w')} at full speed)`, 'd-pad ↑'],
-      ['Back up to the section start for another pass', k('backspace'), 'd-pad ↓'],
+      ['Turn around for another pass (the stones cut both ways)', k('backspace'), 'd-pad ↓'],
       ['Stone angle (linked: both rails)', `${k('q')} / ${k('e')}`, 'left stick ←/→'],
       ['Stone pressure (linked: both rails)', `${k('a')} / ${k('d')}`, 'left stick ↓/↑'],
       ['Right stone angle (linked: nudge it)', `${k('u')} / ${k('o')}`, 'right stick ←/→'],
@@ -209,7 +209,7 @@ export class SettingsMenu {
       ['FPS counter', '` (backtick)'],
     ];
     this.body.innerHTML = `
-      <div style="font-size: 10px; letter-spacing: 2px; color: #8a8f9c; margin-bottom: 6px;">REBIND KEYS — click a key, then press the new one (ESC cancels)</div>
+      <div style="font-size: 11px; font-weight: 700; letter-spacing: 2px; color: #a8b0cc; margin-bottom: 6px;">REBIND KEYS — click a key, then press the new one (ESC cancels)</div>
       <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px; margin-bottom: 8px; font-size: 12px;">
         ${REBINDABLE.map((r) => `<div style="display:flex; justify-content: space-between; align-items: center;">
           <span>${r.label}</span>
@@ -228,7 +228,7 @@ export class SettingsMenu {
           <td style="font-family: var(--ui-mono, monospace); color: #ffcc55;">${k}</td>
           <td style="font-family: var(--ui-mono, monospace); color: #8ad0ff;">${p}</td></tr>`).join('')}
       </table>
-      <div style="margin: 16px 0 4px; font-size: 10px; letter-spacing: 2px; color: #8a8f9c;">DEBUG</div>
+      <div style="margin: 16px 0 4px; font-size: 11px; font-weight: 700; letter-spacing: 2px; color: #a8b0cc;">DEBUG</div>
       <table style="width:100%; border-collapse: collapse; font-size: 12px; color: #9aa0ab;">
         ${debugRows.map(([a, key]) => `<tr style="border-top: 1px solid rgba(255,255,255,0.05);">
           <td style="padding: 4px 0;">${a}</td>

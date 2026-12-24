@@ -47,6 +47,14 @@ const VERTEX_HEAD = /* glsl */ `
   uniform sampler2D uSegData;
 `;
 
+/**
+ * Cap how bright the sun's mirror image on polished rail can get. A low sun
+ * reflects so strongly that the glow effect (bloom) turned it into a ball of
+ * light that slid along under the train; capped, it's a glint.
+ */
+const SOFT_GLINT = `#include <lights_fragment_end>
+  reflectedLight.directSpecular = min( reflectedLight.directSpecular, vec3( 0.4 ) );`;
+
 export class RailBatch {
   /** Steel rails (casts shadows) */
   readonly railMesh: THREE.Mesh;
@@ -461,6 +469,7 @@ export class RailBatch {
             #endif
             totalEmissiveRadiance += sky * polish * fres * smoothstep( -0.2, 0.6, vUp ) * 0.9;
           }`)
+        .replace('#include <lights_fragment_end>', SOFT_GLINT)
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSegA.a;')
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSegB.a;');
     };
@@ -490,8 +499,12 @@ export class RailBatch {
           `// The band is where the wheels will ride: narrow and centred on a
            // good profile, wide or off to one side on a poor one
            float bandEdge = 1.0 - smoothstep( vBand.y * 0.85, vBand.y, abs( vBandU - vBand.x ) );
-           vec4 diffuseColor = vec4( diffuse, opacity * vShine.a * ( vBand.y > 0.0 ? bandEdge : 1.0 ) );
+           // (a red-hot band is dark steel that glows: a bright surface under
+           // the red glow would look pink)
+           float hot = smoothstep( 0.0, 0.2, vShine.r - vShine.b );
+           vec4 diffuseColor = vec4( diffuse * ( 1.0 - 0.9 * hot ), opacity * vShine.a * ( vBand.y > 0.0 ? bandEdge : 1.0 ) );
            if ( diffuseColor.a < 0.01 ) discard; // rusty rail: no band`)
+        .replace('#include <lights_fragment_end>', SOFT_GLINT)
         .replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = vShine.rgb;');
     };
   }

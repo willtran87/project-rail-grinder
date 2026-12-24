@@ -33,12 +33,13 @@ export function betterGrade(a: Grade | undefined, b: Grade): Grade {
 
 export type Medal = 'gold' | 'silver' | 'bronze' | null;
 /**
- * Medal for finishing time: seconds per section (gold < 30 s, silver < 42 s,
- * bronze < 60 s). Set from the play-test: a steady player runs ~40-45 s a section.
+ * Medal for finishing time: seconds per section (gold < 26 s, silver < 36 s,
+ * bronze < 52 s). Set from the play-test: a steady player runs ~40 s a section.
+ * (Was 30 / 42 / 60 before the stones could cut both ways: jobs got ~15% shorter.)
  */
 export function timeMedal(seconds: number, sections: number): Medal {
   const per = seconds / Math.max(1, sections);
-  return per < 30 ? 'gold' : per < 42 ? 'silver' : per < 60 ? 'bronze' : null;
+  return per < 26 ? 'gold' : per < 36 ? 'silver' : per < 52 ? 'bronze' : null;
 }
 export const MEDAL_ICON: Record<Exclude<Medal, null>, string> = { gold: '🥇', silver: '🥈', bronze: '🥉' };
 

@@ -123,6 +123,6 @@ export class Moments {
     for (let i = 0; i < g.sectionCount; i++) {
       fits.push(g.session.segmentCompleted[i] ? null : this.etaFor(i) <= train);
     }
-    map.setPlanFits(fits, train);
+    map.setPlanFits(fits);
   }
 }

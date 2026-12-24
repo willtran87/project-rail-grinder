@@ -39,12 +39,12 @@ const PAD_PAIRS: Record<string, string> = {
 /**
  * Touch screens: the labels on the on-screen controls (ui/TouchControls.ts).
  * The sticks and GRIND / ▲ / ▼ / ≫ / 🎥 / ❚❚ are always on screen; the rest
- * (SPRAY, STONES, CRUISE, BACK UP …) appear as tappable buttons in the
+ * (SPRAY, STONES, CRUISE, TURN …) appear as tappable buttons in the
  * prompt bar exactly when they're useful (see PromptBar).
  */
 const TOUCH: Record<string, string> = {
   ' ': 'GRIND', w: '▲', s: '▼', shift: '≫', escape: '❚❚', camnext: '🎥',
-  x: 'SPRAY', z: 'STONES', t: 'HOLD TRAIN', y: 'RETRY', cruise: 'CRUISE', backspace: 'BACK UP',
+  x: 'SPRAY', z: 'STONES', t: 'HOLD TRAIN', y: 'RETRY', cruise: 'CRUISE', backspace: 'TURN',
   q: 'L◀', e: 'L▶', a: 'L▼', d: 'L▲', u: 'R◀', o: 'R▶', j: 'R▼', l: 'R▲',
 };
 const TOUCH_PAIRS: Record<string, string> = {

@@ -28,21 +28,21 @@ function el(): HTMLDivElement {
   curtain = document.createElement('div');
   curtain.id = 'screen-fade';
   // z-index 55: above the title (50), the job menu (45) and reports, under settings (60) and credits (70)
-  curtain.style.cssText = `position: fixed; inset: 0; z-index: 55; background: #05060b center / cover no-repeat;
+  curtain.style.cssText = `position: fixed; inset: 0; z-index: 55; background: #1a1636 center / cover no-repeat; image-rendering: pixelated;
     opacity: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: center; align-items: center;
     font-family: var(--ui-font, 'Inter', sans-serif); color: #fff;`;
   curtain.innerHTML = `
-    <div style="position: absolute; inset: 0; background: rgba(5,6,11,0.72);"></div>
+    <div style="position: absolute; inset: 0; background: rgba(22,16,48,0.66);"></div>
     <div style="position: relative; text-align: center;">
-      <div style="font-size: 12px; color: rgba(255,170,0,0.75); letter-spacing: 8px; margin-bottom: 6px;">STAYING ON</div>
-      <div style="font-size: 38px; font-weight: 700; letter-spacing: 4px; text-shadow: 0 0 30px rgba(255,170,0,0.3);">TRACK</div>
+      <div class="title-staying">STAYING ON</div>
+      <div class="title-track" style="font-size: clamp(56px, 11vh, 110px);">TRACK</div>
       <div data-loading style="margin-top: 34px; display: none;">
-        <div data-label style="font-size: 12px; color: #ffcc77; letter-spacing: 1px; margin-bottom: 10px; max-width: 80vw;
+        <div data-label style="font-size: 16px; font-weight: 700; color: #fff; margin-bottom: 12px; max-width: 80vw;
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
-        <div style="width: min(320px, 70vw); height: 4px; margin: 0 auto; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden;">
-          <div data-bar style="width: 0%; height: 100%; background: #ffaa00; border-radius: 2px; transition: width 0.2s;"></div>
+        <div style="width: min(320px, 70vw); height: 8px; margin: 0 auto; background: rgba(10,6,26,0.6); border-radius: 4px; overflow: hidden;">
+          <div data-bar style="width: 0%; height: 100%; background: #ffb21e; border-radius: 4px; transition: width 0.2s;"></div>
         </div>
-        <div style="font-size: 10px; color: #777; letter-spacing: 3px; margin-top: 10px;">LOADING</div>
+        <div style="font-size: 11px; font-weight: 700; color: #c8c0dc; letter-spacing: 3px; margin-top: 12px;">LOADING</div>
       </div>
     </div>`;
   label = curtain.querySelector('[data-label]');
@@ -63,10 +63,14 @@ export function setCurtainImage(url: string): void {
   el().style.backgroundImage = `url(${url})`;
 }
 
-/** Fade the curtain IN, darkening the screen. Clicks are blocked while it's up. */
-export async function fadeOut(ms = 250): Promise<void> {
+/**
+ * Fade the curtain IN, darkening the screen. Clicks are blocked while it's up.
+ * @param plain - just dark, without the title art: for a quick cut inside a scene
+ */
+export async function fadeOut(ms = 250, plain = false): Promise<void> {
   const c = el();
   if (down) return;
+  c.classList.toggle('plain', plain); // (style: #screen-fade.plain in index.html)
   down = true;
   c.style.pointerEvents = 'auto';
   c.style.transition = `opacity ${ms}ms ease-in`;

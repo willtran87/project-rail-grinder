@@ -17,8 +17,8 @@
 export const PLAN_DRIVE_SPEED = 9;
 /** Rough grinding speed, m/s (W/S set 1..3) */
 export const PLAN_GRIND_SPEED = 2;
-/** Seconds to back up and line up for another pass */
-export const PLAN_BACKUP_SECONDS = 7;
+/** Seconds to turn around for another pass (the stones cut both ways) */
+export const PLAN_TURN_SECONDS = 3;
 
 /**
  * The section the NEXT arrow / flag / cruise should go to.
@@ -48,7 +48,7 @@ export function pickNextTarget(done: readonly boolean[], current: number, chosen
 export function sectionEta(grinderPos: number, sectionStart: number, sectionLength: number, passesLeft: number): number {
   const drive = Math.abs(sectionStart - grinderPos) / PLAN_DRIVE_SPEED;
   const passes = Math.max(1, passesLeft);
-  const grind = passes * (sectionLength / PLAN_GRIND_SPEED) + (passes - 1) * PLAN_BACKUP_SECONDS;
+  const grind = passes * (sectionLength / PLAN_GRIND_SPEED) + (passes - 1) * PLAN_TURN_SECONDS;
   return drive + grind;
 }
 

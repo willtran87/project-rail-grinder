@@ -5,9 +5,12 @@
  * captured frame used for the share card.
  *
  * What it does:
- *   - startInspectionPass() / handleInspectionPass(): once every section is
- *     done, the consist runs the line fast while the camera orbits, then cranes
- *     up for a vista of the restored track
+ *   - startInspectionPass() / handleInspectionPass(): the end of a job, in
+ *     three stages. 'celebrate': the last section gets its moment (sparks, the
+ *     glint, the banner) while the consist rolls to a stop. 'run': the consist
+ *     runs the line fast while the camera flies along the left side of it.
+ *     'vista': it brakes, and the camera cranes up over the restored track.
+ *     SPACE, ENTER, ESC or a tap skips to the report.
  *   - arrival(): horn, cheer, Marge on the radio, a glint along the whole line
  *   - showCompletionReport(): stars, pay (contract, bonuses, customer, plan,
  *     long haul), records, and the results screen with share / initials
@@ -44,10 +47,31 @@ import { explainStars } from './starReasons';
 import { scoreGoals, goalsResultHTML } from '../game/goals';
 import { loadGrand, saveGrand, recordGrandShift, isGrandJob, GRAND_SHIFTS } from '../game/grand';
 import { openCredits } from '../ui/Credits';
-import { keyFor } from '../ui/keyGlyphs';
+import { keyCap, keyFor } from '../ui/keyGlyphs';
+import { fadeIn, fadeOut } from '../ui/ScreenFade';
+
+/** Inspection pass: where it starts (m along the track) and its speed (m/s) */
+const RUN_START = 50;
+const RUN_SPEED = 25;
+/** It rolls into the closing shot at this speed, braking at RUN_BRAKE m/s² before that */
+const RUN_END_SPEED = 5;
+const RUN_BRAKE = 9;
+/** How long the last section is celebrated before the inspection pass (real ms) */
+const CELEBRATE_MS = 1900;
+/** The closing shot: its length, and when the share card's picture is taken (s) */
+const VISTA_SECONDS = 5;
+const VISTA_PHOTO_AT = 4.6;
 
 export class JobResults {
-  private inspectionTimer: number = 0;
+  /** Which part of the end-of-job sequence is playing (see the header) */
+  private stage: 'celebrate' | 'run' | 'vista' = 'celebrate';
+  /** performance.now() when the last section was finished */
+  private finishedAt = 0;
+  /** The curtain is moving: nothing else may start until it's done */
+  private fading = false;
+  private skipHint: HTMLElement | null = null;
+  /** Seconds the next revenue train was still away when the job was finished */
+  private trainSpare = 0;
   /** End-of-job vista: seconds into the shot, or -1 */
   vistaTime = -1;
   /** A frame of the vista, for the share card */
@@ -63,59 +87,173 @@ export class JobResults {
 
   constructor(private game: Game) {}
 
-  /** Every section is done: run the line once more for the cameras */
+  /** The consist is running the line (Game starts the finale freight then) */
+  get running(): boolean { return this.stage === 'run'; }
+
+  /** Where the inspection pass ends (m along the track) */
+  private get runEnd(): number {
+    const g = this.game;
+    return Math.min(g.trackLength - 76, g.track.sectionOffset + g.sectionCount * GAME_SECTION_LENGTH + 30);
+  }
+
+  /** Every section is done: celebrate the last one, then run the line for the cameras */
   startInspectionPass(): void {
     const g = this.game;
     g.inspectionPass = true;
-    this.inspectionTimer = 0;
-    g.grinderSpeed = 0;
-    // Move grinder to start of track
-    g.grinderPosition = 50;
-    // Show notification
-    g.floatingScore.show('INSPECTION PASS', '#44ff44');
-    if (g.audioReady) g.audio.playSegmentComplete();
-    // Job's done — no more revenue trains
+    this.stage = 'celebrate';
+    this.fading = false;
+    this.tapped = false;
+    this.finishedAt = performance.now();
+    // Job's done — no more revenue trains (but remember how early you were:
+    // it pays a bonus. It used to be read after this cancel, so it was always 0)
+    this.trainSpare = g.deadline.secondsLeft ?? 0;
     g.deadline.cancel();
+    // Stones up
+    g.isGrinding = false;
+    g.dayNight.grindBoost = 0;
+    g.audio.stopGrinding();
+    g.grinder.setGrinding(false);
+    g.grindEffects.setState(g.track, g.grinderPosition, false, 0);
     // Hide the gameplay HUD for the cinematic (restored when a job starts / menu opens)
     g.hud.setCinematic(true);
   }
 
-  /** Each frame of the inspection pass, then the vista, then the report */
+  /** Each frame of the end-of-job sequence, until the report */
   handleInspectionPass(dt: number): void {
     const g = this.game;
     if (!g.inspectionPass) return;
+    if (this.stage === 'celebrate') this.celebrate(dt);
+    else if (this.stage === 'run') this.run(dt);
+    else this.vista(dt);
+    if (this.stage !== 'celebrate' && !this.fading && this.skipPressed()) this.skip();
+  }
 
-    this.inspectionTimer += dt;
+  /** The last section's moment: the consist rolls to a stop in the player's own view */
+  private celebrate(dt: number): void {
+    const g = this.game;
+    g.grinderSpeed *= Math.exp(-1.6 * dt);
+    g.grinderPosition = Math.min(g.trackLength - 75, g.grinderPosition + g.grinderSpeed * dt);
+    this.placeCars();
+    g.camera.update(dt, g.track, g.grinderPosition, g.grinderSpeed);
+    if (this.fading || performance.now() - this.finishedAt < CELEBRATE_MS) return;
+    this.throughCurtain(() => {
+      this.stage = 'run';
+      g.grinderPosition = RUN_START;
+      g.grinderSpeed = RUN_SPEED;
+      this.placeCars();
+      g.camera.beginInspection();
+      g.floatingScore.clear(); // (the last section's banner had its moment)
+      g.floatingScore.show('INSPECTION PASS', '#7dff8a');
+      if (g.audioReady) g.audio.playSegmentComplete();
+      this.showSkipHint(true);
+    });
+  }
 
-    // Last shot: crane up over the restored line, then the report
-    if (this.vistaTime >= 0) {
-      this.vistaTime += dt;
-      const from = g.track.sectionOffset;
-      const to = from + g.sectionCount * GAME_SECTION_LENGTH;
-      g.camera.updateVista(g.track, from, to, g.grinderPosition, Math.min(1, this.vistaTime / 4.5));
-      // Push the fog back as the camera rises, so the whole line is visible
-      g.dayNight.fogScale = 1 + Math.min(1, this.vistaTime / 3) * 1.8;
-      if (this.vistaTime > 4.6 && !this.captureRequested) {
-        this.captureRequested = true;
-        g.engine.captureFrame().then((b) => { this.resultFrame = b; });
-      }
-      if (this.vistaTime > 5) {
-        this.vistaTime = -1;
-        g.dayNight.fogScale = 1;
-        g.inspectionPass = false;
-        this.showCompletionReport();
-      }
-      return;
+  /** Run the line fast, braking near the end, with the camera flying alongside */
+  private run(dt: number): void {
+    const g = this.game;
+    const end = this.runEnd;
+    const left = Math.max(0, end - g.grinderPosition);
+    g.grinderSpeed = Math.min(RUN_SPEED, Math.sqrt(RUN_END_SPEED ** 2 + 2 * RUN_BRAKE * left));
+    g.grinderPosition = Math.min(end, g.grinderPosition + g.grinderSpeed * dt);
+    this.placeCars();
+    const progress = (g.grinderPosition - RUN_START) / Math.max(1, end - RUN_START);
+    g.camera.updateInspection(dt, g.track, g.grinderPosition, progress, g.grinderSpeed);
+    if (left < 0.05) {
+      this.stage = 'vista';
+      this.vistaTime = 0;
+      document.body.classList.add('vista'); // (Marge's radio call shows in this shot)
+      g.floatingScore.show('TRACK RESTORED', '#7dff8a', window.innerWidth / 2, window.innerHeight * 0.3);
+      this.arrival();
     }
+  }
 
-    // Fast drive through the section area
-    g.grinderSpeed = 25;
-    g.grinderPosition += g.grinderSpeed * dt;
+  /** Last shot: crane up over the restored line, then the report */
+  private vista(dt: number): void {
+    const g = this.game;
+    this.vistaTime += dt;
+    // The consist rolls the last few metres to a stop
+    if (g.grinderSpeed > 0) {
+      g.grinderSpeed = Math.max(0, g.grinderSpeed - 3 * dt);
+      g.grinderPosition = Math.min(g.trackLength - 75, g.grinderPosition + g.grinderSpeed * dt);
+      this.placeCars();
+    }
+    const from = g.track.sectionOffset;
+    g.camera.updateVista(g.track, from, g.grinderPosition, Math.min(1, this.vistaTime / (VISTA_SECONDS - 0.5)));
+    // Push the fog back as the camera rises, so the whole line is visible
+    g.dayNight.fogScale = 1 + Math.min(1, this.vistaTime / 3) * 1.8;
+    if (this.vistaTime > VISTA_PHOTO_AT && !this.captureRequested) {
+      this.captureRequested = true;
+      g.engine.captureFrame().then((b) => { this.resultFrame = b; });
+    }
+    if (this.vistaTime > VISTA_SECONDS) {
+      this.vistaTime = -1;
+      g.dayNight.fogScale = 1;
+      g.inspectionPass = false;
+      document.body.classList.remove('vista');
+      this.showSkipHint(false);
+      this.showCompletionReport();
+    }
+  }
 
-    // Cinematic low orbit tracking the gleaming rails
-    g.camera.updateInspection(g.track, g.grinderPosition, this.inspectionTimer);
+  /** Dip to the curtain, change something behind it, and come back */
+  private throughCurtain(change: () => void): void {
+    const g = this.game;
+    const track = g.track;
+    this.fading = true;
+    void fadeOut(220, true).then(() => {
+      // (the player can't leave during this, but a test script might rebuild the world)
+      if (g.track === track && g.inspectionPass) change();
+      return fadeIn(420);
+    }).then(() => { this.fading = false; });
+  }
 
-    // Update grinder car positions
+  // ---- Skipping it ----
+
+  private skipPressed(): boolean {
+    const input = this.game.input;
+    const pressed = this.tapped || [' ', 'enter', 'escape'].some((k) => input.wasKeyPressed(k));
+    this.tapped = false;
+    return pressed;
+  }
+  /** The skip button was tapped or clicked */
+  private tapped = false;
+
+  /** Jump to the last moment of the closing shot (so the share card still gets its picture) */
+  private skip(): void {
+    const g = this.game;
+    this.showSkipHint(false);
+    this.throughCurtain(() => {
+      this.stage = 'vista';
+      g.floatingScore.clear();
+      g.grinderPosition = this.runEnd;
+      g.grinderSpeed = 0;
+      this.placeCars();
+      this.vistaTime = VISTA_PHOTO_AT;
+    });
+  }
+
+  /** "SPACE skip" in the bottom right corner (also a button) */
+  private showSkipHint(on: boolean): void {
+    if (!this.skipHint) {
+      if (!on) return;
+      this.skipHint = document.createElement('button');
+      this.skipHint.id = 'skip-hint';
+      this.skipHint.className = 'ui-panel';
+      this.skipHint.addEventListener('click', () => {
+        this.tapped = true;
+        this.skipHint!.blur(); // (or SPACE would press it again later)
+      });
+      document.body.appendChild(this.skipHint);
+    }
+    const device = this.game.input.lastDevice;
+    if (on) this.skipHint.innerHTML = device === 'touch' ? 'SKIP ▸' : `${keyCap(keyFor(' ', device))}<span>skip</span>`;
+    this.skipHint.classList.toggle('on', on);
+  }
+
+  /** Put every car on its wheels at grinderPosition */
+  private placeCars(): void {
+    const g = this.game;
     const clampDist = (d: number) => Math.max(0.1, Math.min(g.trackLength - 0.1, d));
     for (const car of g.grinder.cars) {
       const frontPt = g.track.getTrackPoint(clampDist(g.grinderPosition + car.offset + car.halfLength));
@@ -125,15 +263,6 @@ export class JobResults {
       const right = this._tmpVec2.crossVectors(this._worldUp, fwd).normalize();
       const up = this._tmpVec3.crossVectors(fwd, right).normalize();
       car.group.quaternion.setFromRotationMatrix(this._tmpMat.makeBasis(right, up, fwd));
-    }
-
-    // End after passing through the section area
-    const secEnd = g.track.sectionOffset + g.sectionCount * GAME_SECTION_LENGTH + 30;
-    if (g.grinderPosition > secEnd) {
-      g.grinderSpeed = 0;
-      this.vistaTime = 0;
-      g.floatingScore.show('TRACK RESTORED', '#7dff8a', window.innerWidth / 2, window.innerHeight * 0.3);
-      this.arrival();
     }
   }
 
@@ -208,8 +337,7 @@ export class JobResults {
       }
     }
     // Finished with the revenue train still out: the main line is clear early
-    const spare = g.deadline.secondsLeft;
-    if (spare !== null && spare > 0) s.jobBonus += Math.round(spare * EVENT_PAY.earlyClearPerSecond);
+    if (this.trainSpare > 0 && !practice) s.jobBonus += Math.round(this.trainSpare * EVENT_PAY.earlyClearPerSecond);
     // Risk modifiers and rank raise the contract pay
     const contractPay = g.currentJob && !practice
       ? Math.round(jobPay(g.currentJob.basePay, stars) * modifierPay(s.mods) * s.perks.pay) : 0;
@@ -363,7 +491,7 @@ export class JobResults {
     const fresh = checkAchievements({
       jobId: job.id, stars, grade, sections: g.sectionCount, perfects: ses.perfectCount,
       bestCombo: ses.combo.best, overgrinds: ses.overgrindCount, missedWindows: g.deadline.missedWindows,
-      night, snow, deadlineSpare: g.deadline.secondsLeft ?? 0, daily: isDaily, random: isRandom,
+      night, snow, deadlineSpare: this.trainSpare, daily: isDaily, random: isRandom,
     }, s);
     fresh.forEach((a, i) => setTimeout(() => g.toast.show('🏆', 'ACHIEVEMENT: ' + a.name, a.description), 900 + i * 700));
     let delay = 900 + fresh.length * 700;

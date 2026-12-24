@@ -18,6 +18,7 @@ import * as THREE from 'three';
 import type { RailTrack } from '../rail/RailTrack';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
 import { groundHeightAt } from './Terrain';
+import { addFigure, addSleeve, waveArmGeometry, SHOULDER } from './figures';
 
 /** The old flat ground level (the track bed); the platform sits relative to it */
 const GROUND_Y = -0.6;
@@ -30,10 +31,14 @@ interface Person {
   scale: number;
   phase: number;
   wave: number;
+  /** Colour of the bare waving arm */
+  skin: number;
 }
 
 const SHIRTS = [0x3a6ea5, 0xc0392b, 0x2e8b57, 0xe0a030, 0x7a4fa0, 0xdddddd, 0x333333];
 const SKIN = [0xe0b48c, 0xb07850, 0x7a4e30, 0xf0c8a0];
+const HAIR = [0x2a1c14, 0x5a3a22, 0xb08848, 0x181818, 0x8a8a88];
+const TROUSERS = [0x2a3550, 0x4a4438, 0x33383f, 0x5a4a3a];
 
 export class Bystanders {
   readonly group = new THREE.Group();
@@ -93,7 +98,7 @@ export class Bystanders {
         const leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.45, 0.03), new THREE.MeshStandardMaterial({ color: 0x222222 }));
         const a = (k / 3) * Math.PI * 2;
         leg.position.set(Math.cos(a) * 0.18, -0.72, Math.sin(a) * 0.18);
-        leg.rotation.set(Math.sin(a) * 0.15, 0, -Math.cos(a) * 0.15);
+        leg.rotation.set(-Math.sin(a) * 0.15, 0, Math.cos(a) * 0.15); // feet apart, tops together
         tri.add(leg);
       }
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.22), new THREE.MeshStandardMaterial({ color: 0x1a1a1a }));
@@ -136,13 +141,14 @@ export class Bystanders {
         this.addPerson(bodies, platformAt - 6 + i * 2.6 + rand(), -(3.9 + rand() * 0.6), kid ? 0.62 + rand() * 0.12 : 1, rand, GROUND_Y + 0.5);
       }
     }
+    // Everything casts and catches shadows (people's fall on the platform)
+    bodies.traverse((o) => { o.castShadow = o.receiveShadow = true; });
     bakeStatic(bodies, { vertexMaterial: this.vmat });
     this.group.add(bodies);
 
     // Waving arms (one instance each) and camera flashes
-    const armGeo = new THREE.BoxGeometry(0.12, 0.56, 0.14).translate(0, -0.28, 0);
-    this.arms = new THREE.InstancedMesh(armGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), Math.max(1, this.people.length));
-    this.people.forEach((p, i) => this.arms.setColorAt(i, new THREE.Color(SHIRTS[i % SHIRTS.length])));
+    this.arms = new THREE.InstancedMesh(waveArmGeometry(), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), Math.max(1, this.people.length));
+    this.people.forEach((p, i) => this.arms.setColorAt(i, new THREE.Color(p.skin)));
     this.arms.count = this.people.length;
     this.arms.castShadow = true;
     this.arms.frustumCulled = false;
@@ -157,17 +163,14 @@ export class Bystanders {
   private addPerson(g: THREE.Group, dist: number, lateral: number, scale: number, rand: () => number, floor?: number): void {
     const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(this.track.totalLength - 0.1, dist)));
     const p = new THREE.Group();
-    const shirt = SHIRTS[Math.floor(rand() * SHIRTS.length)];
+    const pick = (list: number[]) => list[Math.floor(rand() * list.length)];
     const mat = (c: number) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
-    const box = (w: number, h: number, d: number, c: number, x: number, y: number) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c)); m.position.set(x, y, 0); m.castShadow = true; p.add(m);
-    };
-    box(0.15, 0.8, 0.17, 0x2a3550, -0.11, 0.4);
-    box(0.15, 0.8, 0.17, 0x2a3550, 0.11, 0.4);
-    box(0.44, 0.6, 0.26, shirt, 0, 1.1);
-    box(0.12, 0.56, 0.14, shirt, -0.29, 1.12);
-    box(0.21, 0.23, 0.21, SKIN[Math.floor(rand() * SKIN.length)], 0, 1.55);
-    if (rand() < 0.5) box(0.26, 0.08, 0.26, [0xc0392b, 0x222222, 0x2e5fa0][Math.floor(rand() * 3)], 0, 1.7);
+    const top = mat(pick(SHIRTS)), skin = pick(SKIN);
+    addFigure(p, {
+      top, legs: mat(pick(TROUSERS)), skin: mat(skin), shoes: mat(0x2a2624), shortSleeves: true, hair: mat(pick(HAIR)),
+      hat: rand() < 0.45 ? { material: mat(pick([0xc0392b, 0x222222, 0x2e5fa0])), kind: 'cap' } : undefined,
+    });
+    addSleeve(p, top);
     const yaw = Math.atan2(tp.forward.x, tp.forward.z) + Math.PI / 2 + (rand() - 0.5) * 0.5; // face the track
     p.position.copy(tp.position).addScaledVector(tp.right, lateral);
     // Feet on the ground (or on the given floor, e.g. the platform)
@@ -176,8 +179,8 @@ export class Bystanders {
     p.scale.setScalar(scale);
     g.add(p);
     // Right shoulder in world space
-    const shoulder = new THREE.Vector3(0.29 * scale, 1.38 * scale, 0).applyAxisAngle(this._y, yaw).add(p.position);
-    this.people.push({ shoulder, yaw, dist, scale, phase: rand() * 6, wave: 0 });
+    const shoulder = new THREE.Vector3(SHOULDER.x * scale, SHOULDER.y * scale, 0).applyAxisAngle(this._y, yaw).add(p.position);
+    this.people.push({ shoulder, yaw, dist, scale, phase: rand() * 6, wave: 0, skin });
   }
 
   /** A section was just finished here: people within reach wave until cheerUntil */

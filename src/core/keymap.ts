@@ -28,9 +28,9 @@ export const REBINDABLE: Rebindable[] = [
   { action: 't', label: 'Hold the revenue train' },
   { action: 'b', label: 'Damage scan overlay' },
   { action: 'i', label: 'Next stone grade (fitted at the next change)' },
-  // (every letter key is already taken, and R restarts the job, so "back up
-  // for another pass" lives on Backspace: think "go back")
-  { action: 'backspace', label: 'Back up to the section start for another pass' },
+  // (every letter key is already taken, and R restarts the job, so "turn
+  // around for another pass" lives on Backspace: think "go back")
+  { action: 'backspace', label: 'Turn around for another pass' },
 ];
 
 /** Ready-made layouts */

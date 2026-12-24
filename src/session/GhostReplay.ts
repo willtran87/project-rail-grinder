@@ -91,7 +91,7 @@ export class GhostReplay {
         const wait = () => {
           const t = performance.now() - started;
           setLoadingProgress(0.3 + 0.6 * Math.min(1, t / 1500));
-          if (g.engine.isCompiling && t < 4000) { requestAnimationFrame(wait); return; }
+          if ((g.engine.isCompiling || !g.hudReady) && t < 20000) { requestAnimationFrame(wait); return; }
           setLoadingProgress(1);
           g.loading = false;
           this.done = () => g.startJobSelect();
@@ -150,7 +150,7 @@ export class GhostReplay {
     const grinding = this.grinding?.[i] === '1' && Math.abs(speed) < 4;
     g.isGrinding = grinding;
     g.grinder.setGrinding(grinding);
-    g.grindEffects.setState(g.track, pos, grinding, grinding ? 60 : 0);
+    g.grindEffects.setState(g.track, pos, grinding, grinding ? 60 : 0, speed < 0 ? -1 : 1);
     if (g.audioReady) {
       if (grinding) g.audio.startGrinding(0.6, 0.4, false); else g.audio.stopGrinding();
     }
