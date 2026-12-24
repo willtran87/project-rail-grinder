@@ -92,10 +92,8 @@ export class ConsistLights {
    * @param haze - 0..1 extra beam visibility in rain / snow / overcast
    */
   update(track: RailTrack, grinderPosition: number, darkness: number, haze: number): void {
-    const len = track.totalLength;
-    const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
-    const front = track.getTrackPoint(clamp(grinderPosition + FRONT_OFFSET));
-    const aim = track.getTrackPoint(clamp(grinderPosition + FRONT_OFFSET + AIM_DISTANCE));
+    const front = track.getTrackPoint(grinderPosition + FRONT_OFFSET);
+    const aim = track.getTrackPoint(grinderPosition + FRONT_OFFSET + AIM_DISTANCE);
 
     this.spot.position.copy(front.position);
     this.spot.position.y += LAMP_HEIGHT;

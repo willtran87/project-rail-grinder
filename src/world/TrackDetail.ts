@@ -53,21 +53,20 @@ export class TrackDetail {
   update(grinderPosition: number): void {
     if (Math.abs(grinderPosition - this.placedAt) < 6) return;
     this.placedAt = grinderPosition;
-    const len = this.track.totalLength;
     let n = 0;
-    const first = Math.max(0, Math.ceil((grinderPosition - BEHIND) / TIE_SPACING));
+    const first = Math.ceil((grinderPosition - BEHIND) / TIE_SPACING);
     for (let i = first; n < MAX_TIES * 2; i++) {
       const d = i * TIE_SPACING;
-      if (d > Math.min(len - 0.1, grinderPosition + AHEAD)) break;
+      if (d > grinderPosition + AHEAD) break;
       for (const side of [-1, 1]) this.plates.setMatrixAt(n++, this.at(d, side));
     }
     this.plates.count = n;
     this.plates.instanceMatrix.needsUpdate = true;
     let w = 0;
-    const firstWeld = Math.max(1, Math.ceil((grinderPosition - BEHIND) / WELD_EVERY));
+    const firstWeld = Math.ceil((grinderPosition - BEHIND) / WELD_EVERY);
     for (let i = firstWeld; w < MAX_WELDS * 2; i++) {
       const d = i * WELD_EVERY + 0.3; // just off the tie
-      if (d > Math.min(len - 0.1, grinderPosition + AHEAD)) break;
+      if (d > grinderPosition + AHEAD) break;
       for (const side of [-1, 1]) this.welds.setMatrixAt(w++, this.at(d, side));
     }
     this.welds.count = w;

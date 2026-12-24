@@ -129,6 +129,10 @@ Random routes can be any of the seven kinds of country.
 - **Lights at night**: the headlight throws a visible beam (stronger in rain and snow), and the beacons flash brighter.
 - **Landmarks**: a grain elevator, windmill and cattle in Kansas; a summit obelisk, fire lookout and log cabin at Marias Pass; the Chicago skyline (lit windows at night), warehouses and a signal gantry; a lighthouse with a sweeping beam, palms and a lifeguard tower on the coast.
 - **Level crossings**: lights flash, the bell rings and the gates come down as the grinder approaches, and cars wait for you.
+- **The line goes on**: your job is one stretch of a longer railway. The rails, poles, fences, hills and sea carry on into the haze both ways, red WORK LIMIT boards mark where your stretch ends, and the consist rolls on past them once the job is signed off.
+- **Trains come from somewhere**: freights run in both directions, out of the haze and back into it. When the revenue train's countdown runs out, that train really passes you.
+- **Working signals**: one lamp at a time, red while a train is on the stretch ahead and green once it has gone.
+- **Roads and rivers go places**: roads run over the hills to the horizon and cars drive off along them; rivers wind away through the country instead of ending in a pond.
 - **Railroad rules**: freight on the next track slows to 25 mph past your work zone, and rain and snow stop at the train roofs.
 - **Seasons**: autumn colours, spring greens or bare winter trees. Built-in routes follow the real calendar; random routes roll their own.
 - **Wildlife**: birds lift off the ballast and deer bolt as the consist approaches.

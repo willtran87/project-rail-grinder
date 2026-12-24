@@ -33,6 +33,7 @@ src/
 │   ├── storage.ts           # Safe localStorage wrapper (never throws) + save export/import + save version
 │   ├── migrate.ts           # SAVE_VERSION and the steps that upgrade old saves (pure, tested)
 │   ├── startup.ts           # Imported first by main.ts: upgrades the save before anything reads it
+│   ├── viewDistance.ts      # How far the camera draws (further in the closing shot)
 │   ├── quality.ts           # Graphics quality presets (key G)
 │   ├── bakeStatic.ts        # Merges a model's fixed parts into one mesh per material
 │   ├── framePacing.ts       # Even time steps: matches game time to the screen's refresh rhythm
@@ -67,12 +68,12 @@ src/
 │   ├── RailProfile.ts       # 2D cross-section curve — the core data model
 │   ├── RailSegment.ts       # One 5 m stretch of rail: visual state (rust → steel, hot, flash)
 │   ├── RailBatch.ts         # Draws every rail segment as ONE mesh (+ one for running bands)
-│   ├── RailTrack.ts         # Curved spline track with segments, ties, ballast
+│   ├── RailTrack.ts         # Curved spline track with segments, ties, ballast (and the line running on past the job: RUN_ON)
 │   ├── *.test.ts            # Unit tests for profile math and section layout (npm test)
 │   └── ProfileRenderer.ts   # 2D canvas overlay drawing the profile curves
 ├── world/
 │   ├── RailGrinder.ts       # 9-car grinding consist with detailed geometry
-│   ├── PassingTrain.ts      # Freight train on adjacent track + InstancedMesh track
+│   ├── PassingTrain.ts      # Freight trains on the adjacent track, both ways + InstancedMesh track
 │   ├── RevenueTrainDeadline.ts # Revenue-train countdown + missed-window penalty
 │   ├── Environment.ts       # Trees, rocks, grass, terrain, mountains, stars
 │   ├── DayNightCycle.ts     # Time-of-day presets: sky, fog, light, colour grade, bloom
@@ -82,6 +83,10 @@ src/
 │   ├── Ocean.ts             # Coast job: wave shader sea + beach following the track
 │   ├── SlowOrderSigns.ts    # Yellow speed boards that flip green when cleared
 │   ├── Landmarks.ts         # Per-route landmarks + level crossings (gates, bell, cars)
+│   ├── acrossLine.ts        # The course of a road or river: square to the track, then off to the horizon
+│   ├── Signals.ts           # Signal lamps: red while a train is on the stretch ahead, else green (1 draw)
+│   ├── WorkLimits.ts        # The boards at the two ends of the job (2 draws)
+│   ├── reality.test.ts      # Tests for roads / rivers, signals and trains that come from out of sight
 │   ├── ConsistLights.ts     # Headlight spot + visible beam, fades in with darkness
 │   ├── trackBed.ts          # Gravel texture + sloped ballast geometry (shared)
 │   ├── Weather.ts           # Rain streaks / snow + per-route climate "director"
@@ -321,6 +326,9 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 - **Weather** (`Weather`): each `Region` has a climate (`CLIMATES`) — rain or snow, how often, how heavy. A small director picks a new state every 50–120 s and everything eases toward it. P forces showers on/off.
 - **Region** (`types/rail.ts`, set per job in `JobSelect`): picks the landmarks, the climate, the background sounds and the countryside (`REGION_SCENERY` in `session/WorldBuilder.ts`: tree density and distant mountains — none on the prairie or in Chicago).
 - **Slow orders** (`GrindingController.slowOrderSpeedLimit`): 2 m/s inside one; ahead of one, the speed that can still brake (10 m/s²) down to the limit in time. SHIFT fast travel never raises it.
+- **Past the ends of the job**: `track.totalLength` is the job's own track, and everything that is scored stays inside it. `getTrackPoint(d)` also works below 0 and above `totalLength`, up to `RUN_ON` (700 m) out, so cars, cameras and trains just use it: don't clamp distances to the track any more. Full-detail rail runs 100 m on, then two simple strips. Plants, poles and fences past the ends use their own random numbers (`Environment.farRandom`), so the job's own scenery doesn't change with them.
+- **Roads and rivers** (`acrossLine.ts`): `Landmarks.roadNear` and `Structures.riverEdge` tell `Terrain.carve` where to level the ground or dig a bed. Order in `buildWorld`: landmarks → structures (a river finds a course that misses the landmarks) → environment (ground) → `Landmarks.finish` (skyline, far roads, merging).
+- **Trains** (`PassingTrain`): `dir` is 1 or -1 and `span()` reports it. They start and finish `OUT_OF_SIGHT` metres away. `RevenueTrainDeadline` sends one timed to arrive as its countdown ends; if you cleared nothing for it, it is held and comes late.
 - **Landmarks**: static parts are merged into one mesh per material ("baked"), so a whole route of landmarks costs only a handful of draw calls. `blocks(x, z)` is passed to `Environment` so trees stay off roads and landmarks.
 - **Level crossings**: `WorldBuilder.crossingOccupancy()` reports the stretches of track the grinder and any passing freight are on, plus ~6 s of travel ahead. A crossing closes when its spot is inside one of them. Cars stop at the stop line (x = +12 / −8). Only a car already between the lines when the lights start may carry on and clear the tracks.
 - **Clearances**: nothing may stand within ~2.2 m of the main track centre, or 3.3–6.7 m on the right where the adjacent track's freight passes. Lineside poles, mileposts and signals are placed by distance along the track (`Environment.placeLineside`) so they stay clear on curves too.

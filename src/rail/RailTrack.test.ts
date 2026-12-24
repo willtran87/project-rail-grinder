@@ -9,7 +9,7 @@
 
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { RailTrack } from './RailTrack';
+import { RailTrack, RUN_ON } from './RailTrack';
 
 const OFFSET = 50;
 const SECTIONS = 5;
@@ -62,5 +62,36 @@ describe('RailTrack.getSegmentsForSection', () => {
         expect(track.getSectionIndex(midDistance)).toBe(sec);
       }
     }
+  });
+});
+
+describe('the line past the ends of the job', () => {
+  // A route that ends in the middle of a bend, both ends
+  const track = new RailTrack(
+    [new THREE.Vector3(-30, 0, 0), new THREE.Vector3(0, 0, 60), new THREE.Vector3(10, 0, 150), new THREE.Vector3(0, 0, 240), new THREE.Vector3(-30, 0, 300)],
+    undefined, SECTIONS, OFFSET,
+  );
+  const at = (d: number) => { const p = track.getTrackPoint(d); return { p: p.position.clone(), f: p.forward.clone() }; };
+
+  it('carries on without a gap, a jump or a kink, all the way out', () => {
+    let last = at(-RUN_ON);
+    for (let d = -RUN_ON + 1; d <= track.totalLength + RUN_ON; d++) {
+      const now = at(d);
+      expect(Math.abs(now.p.distanceTo(last.p) - 1)).toBeLessThan(0.03); // a metre is a metre
+      expect(now.f.angleTo(last.f)).toBeLessThan(0.04);
+      last = now;
+    }
+  });
+
+  it('straightens out and loses its banking', () => {
+    for (const d of [-RUN_ON, track.totalLength + RUN_ON]) {
+      expect(at(d).f.z).toBeCloseTo(1, 4);
+      expect(track.getTrackPoint(d).bank).toBeCloseTo(0, 6);
+    }
+  });
+
+  it('is no part of the job: nothing out there is scored', () => {
+    expect(track.getSectionIndex(-100)).toBe(-1);
+    expect(track.getSectionIndex(track.totalLength + 100)).toBe(-1);
   });
 });

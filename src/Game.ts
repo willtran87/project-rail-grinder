@@ -380,6 +380,7 @@ export class Game {
       floatingScore: this.floatingScore,
       audio: this.audio,
       isAudioReady: () => this.audioReady,
+      sendTrain: (seconds) => this.world.passingTrain.sendRevenueTrain(this.grinderPosition, seconds),
     });
 
     // Radio dispatch (each message plays the radio squelch and dips the music)
@@ -637,6 +638,7 @@ export class Game {
     this.updateTravelSounds(dt, under >= 0 && session.segmentCompleted[under] ? 1 : 0);
 
     // Passing trains
+    world.passingTrain.revenueIn = this.deadline.secondsLeft;
     world.passingTrain.update(dt, this.grinderPosition, this.dayNight.darkness);
     this.events.updateJobEvents(dt);
 

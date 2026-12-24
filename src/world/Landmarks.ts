@@ -23,11 +23,21 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { bakeStatic, isPlain, addMaterialAttributes, createVertexPbrMaterial } from '../core/bakeStatic';
 import { GAME_SECTION_LENGTH, type RailTrack } from '../rail/RailTrack';
 import type { Region } from '../types/rail';
+import { AcrossLine } from './acrossLine';
+import type { RoadNear } from './Terrain';
+import type { SignalHead } from './Signals';
 
 const GROUND_Y = -0.6;
 
-/** Where a crossing's road runs: from `-near` (left side) to `+far` (right side) */
+/**
+ * A crossing's road: it runs from `-near` (left side) to `+far` (right side).
+ * ROAD_REACH means it carries on over the horizon.
+ */
 interface CrossingSpec { t: number; near: number; far: number }
+const ROAD_REACH = 620;
+/** The road is flat and dead straight this far either side of the track (m) */
+const ROAD_STRAIGHT = 60;
+const ROAD_HALF = 3.25;
 
 interface Crossing {
   dist: number;               // distance along the track
@@ -40,13 +50,20 @@ interface Crossing {
   carX: number;               // car position along the road (crossing-local x)
   carDir: -1 | 1;             // −1 = driving toward −x, +1 = toward +x
   carSpeed: number;
-  carWait: number;            // seconds left parked at a road end before turning round
+  carWait: number;            // seconds until the next car comes, once this one has gone
+  lane: number;               // metres from the road's centre line (it keeps right)
   near: number;
   far: number;
   origin: THREE.Vector3;
   right: THREE.Vector3;
   forward: THREE.Vector3;
+  /** Where the road goes, out to both horizons */
+  line: AcrossLine;
+  /** Height of the road above the crossing, every ROAD_STEP metres from -near (see finishRoads) */
+  heights: number[];
 }
+/** Spacing of the road's cross-sections away from the crossing (m) */
+const ROAD_STEP = 5;
 
 /**
  * A stretch of track that is (or is about to be) occupied by a train,
@@ -58,11 +75,15 @@ export interface Occupancy { from: number; to: number }
 // A car must not be anywhere between these while a train is near.
 export const STOP_LINE_RIGHT = 12;   // car coming from +x waits here
 export const STOP_LINE_LEFT = -8;    // car coming from −x waits here
-const CAR_SPEED = 9;          // m/s (~20 mph)
+const CAR_SPEED = 9;          // m/s (~20 mph) over the crossing
+const CAR_SPEED_OPEN = 9;     // m/s more than that out on the open road (~40 mph)
 const BRAKE = 5;              // m/s² — firm but ordinary braking
 
+/** A skyscraper on the city's skyline (metres; t = 0..1 along the track) */
+interface Tower { t: number; lateral: number; w: number; h: number; d: number; facade: number; antenna: boolean }
+
 /** Circle of ground kept clear of trees */
-interface Blocker { x: number; z: number; r: number }
+interface Blocker { x: number; z: number; r: number; /** just a plant: a river may take its place */ plant?: boolean }
 
 /** The parts of a crossing that the car logic needs (a Crossing has all of them) */
 export interface CrossingCar {
@@ -75,9 +96,10 @@ export interface CrossingCar {
 }
 
 /**
- * Move a level-crossing car on by one frame. It drives back and forth along
- * the road, pausing at each end and turning round, and stops at the stop
- * line whenever the crossing is closed. A car already between the stop lines
+ * Move a level-crossing car on by one frame. It drives off along the road
+ * until it's out of sight; a while later one comes back the other way (the
+ * same car, but nobody can tell). It slows for the crossing, and stops at the
+ * stop line whenever the crossing is closed. A car already between the stop lines
  * when the lights start keeps going: the lights give several seconds of
  * warning, and it clears the tracks in about two.
  *
@@ -86,7 +108,7 @@ export interface CrossingCar {
  * @param random - source of [0, 1) numbers for the pause length
  */
 export function stepCrossingCar(c: CrossingCar, dt: number, closed: boolean, random: () => number = Math.random): void {
-  // Parked at a road end, about to turn round
+  // Gone, over the horizon: the next one comes the other way
   if (c.carWait > 0) {
     c.carWait -= dt;
     if (c.carWait <= 0) c.carDir = c.carDir < 0 ? 1 : -1;
@@ -97,14 +119,16 @@ export function stepCrossingCar(c: CrossingCar, dt: number, closed: boolean, ran
     // already in there keeps going to clear them; any other car must wait.
     const inZone = c.carX > STOP_LINE_LEFT && c.carX < STOP_LINE_RIGHT;
     const mustStop = closed && !inZone;
+    // Slow over the rails, faster out on the open road
+    const cruise = CAR_SPEED + Math.min(CAR_SPEED_OPEN, Math.max(0, Math.abs(c.carX - 2) - 30) * 0.12);
     // Speed that still lets it stop exactly at the line (braking at BRAKE m/s²)
-    const wanted = mustStop ? Math.min(CAR_SPEED, Math.sqrt(2 * BRAKE * Math.max(0, toStop))) : CAR_SPEED;
+    const wanted = mustStop ? Math.min(cruise, Math.sqrt(2 * BRAKE * Math.max(0, toStop))) : cruise;
     c.carSpeed = wanted < c.carSpeed ? wanted : Math.min(wanted, c.carSpeed + 3 * dt);
     const step = c.carSpeed * dt;
     // Never roll over the line while the crossing is closed
     c.carX += c.carDir * (mustStop ? Math.min(step, Math.max(0, toStop)) : step);
 
-    // Reached the end of the road: stop, then turn round
+    // Reached the end of the road (or the horizon)
     const end = c.carDir < 0 ? -c.near + 2.5 : c.far - 2.5;
     if ((c.carDir < 0 && c.carX <= end) || (c.carDir > 0 && c.carX >= end)) {
       c.carX = end;
@@ -129,6 +153,8 @@ export class Landmarks {
   readonly group = new THREE.Group();
   private track: RailTrack;
   private crossings: Crossing[] = [];
+  /** Signals on the gantry (city) */
+  readonly signalHeads: SignalHead[] = [];
   private blockers: Blocker[] = [];
   private spinners: { obj: THREE.Object3D; speed: number; axis: 'y' | 'z' }[] = [];
   private bobbers: { obj: THREE.Object3D; phase: number }[] = [];
@@ -170,8 +196,6 @@ export class Landmarks {
     // Glowing parts — their brightness follows the time of day (see update)
     lampRed: new THREE.MeshStandardMaterial({ color: 0x400808, emissive: 0xff1a0a, emissiveIntensity: 0 }),
     lampWarm: new THREE.MeshStandardMaterial({ color: 0xfff0c0, emissive: 0xffd080, emissiveIntensity: 0 }),
-    signalGreen: new THREE.MeshStandardMaterial({ color: 0x0a300a, emissive: 0x30ff50, emissiveIntensity: 1.5 }),
-    signalRed: new THREE.MeshStandardMaterial({ color: 0x300a0a, emissive: 0xff2010, emissiveIntensity: 1.5 }),
     windows: null as THREE.MeshStandardMaterial | null, // city only
   };
 
@@ -179,15 +203,15 @@ export class Landmarks {
     this.track = track;
     // Roads first, so the landmarks (and random cows / palms) can avoid them
     const roads: Record<Region, CrossingSpec[]> = {
-      prairie: [{ t: 0.22, near: 110, far: 110 }, { t: 0.9, near: 110, far: 110 }],
-      mountain: [{ t: 0.18, near: 90, far: 90 }],
-      city: [{ t: 0.25, near: 110, far: 110 }, { t: 0.72, near: 110, far: 110 }],
+      prairie: [{ t: 0.22, near: ROAD_REACH, far: ROAD_REACH }, { t: 0.9, near: ROAD_REACH, far: ROAD_REACH }],
+      mountain: [{ t: 0.18, near: ROAD_REACH, far: ROAD_REACH }],
+      city: [{ t: 0.25, near: ROAD_REACH, far: ROAD_REACH }, { t: 0.72, near: ROAD_REACH, far: ROAD_REACH }],
       // The sea is on the left, so this road only runs inland (a beach access road
       // ending at a little car park on the sand)
-      coast: [{ t: 0.4, near: 12, far: 110 }],
-      desert: [{ t: 0.3, near: 110, far: 110 }],
-      forest: [{ t: 0.55, near: 80, far: 80 }],
-      appalachia: [{ t: 0.28, near: 90, far: 90 }, { t: 0.82, near: 90, far: 90 }],
+      coast: [{ t: 0.4, near: 12, far: ROAD_REACH }],
+      desert: [{ t: 0.3, near: ROAD_REACH, far: ROAD_REACH }],
+      forest: [{ t: 0.55, near: ROAD_REACH, far: ROAD_REACH }],
+      appalachia: [{ t: 0.28, near: ROAD_REACH, far: ROAD_REACH }, { t: 0.82, near: ROAD_REACH, far: ROAD_REACH }],
     };
     this.layOutRoads(roads[region]);
     switch (region) {
@@ -201,6 +225,22 @@ export class Landmarks {
     }
     this.buildCrossings();
     if (region === 'city') this.buildStreetLamps();
+  }
+
+  /**
+   * Finish off, once the rivers and the ground exist: the skyline (clear of
+   * roads and water), the roads away from the crossings, and the merging.
+   * @param ground - height of the ground
+   * @param riverEdge - metres to the nearest river's edge (negative = in the water)
+   */
+  finish(ground: (x: number, z: number) => number, riverEdge: (x: number, z: number) => number): void {
+    for (const t of this.towers) this.buildTower(t, riverEdge);
+    for (const g of this.plants) {
+      if (riverEdge(g.position.x, g.position.z) > 4) this.bakeGroup(g);
+      else g.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    }
+    this.plants = [];
+    this.finishRoads(ground);
     this.bake();
     this.bakeMovingParts();
     this.buildLightPools();
@@ -227,7 +267,7 @@ export class Landmarks {
 
   /** Same as placeAt, but by distance along the track (metres) */
   private placeAtDist(d: number, lateral: number): THREE.Group {
-    const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(this.track.totalLength - 0.1, d)));
+    const tp = this.track.getTrackPoint(d);
     const g = new THREE.Group();
     g.position.copy(tp.position).addScaledVector(tp.right, lateral);
     g.position.y = GROUND_Y;
@@ -240,6 +280,16 @@ export class Landmarks {
   private block(g: THREE.Object3D, r: number): void {
     this.blockers.push({ x: g.position.x, z: g.position.z, r });
   }
+
+  /**
+   * A single tall plant (palm, giant fir, cactus). It gives way to a river:
+   * the ones that would stand in the water are left out (see finish).
+   */
+  private plant(g: THREE.Group, r: number): void {
+    this.plants.push(g);
+    this.blockers.push({ x: g.position.x, z: g.position.z, r, plant: true });
+  }
+  private plants: THREE.Group[] = [];
 
   /** Add a box mesh to a group (sizes in metres, position = centre) */
   private box(g: THREE.Object3D, w: number, h: number, d: number, m: THREE.Material,
@@ -440,8 +490,7 @@ export class Landmarks {
         this.cyl(c, 0.22, 0.22, 0.9, m.cactus, side * 0.6, ay, 0, 6).rotation.z = Math.PI / 2;
         this.cyl(c, 0.22, 0.24, 1.4 + Math.random(), m.cactus, side * 1.0, ay + 0.8, 0, 6);
       }
-      this.bakeGroup(c);
-      this.block(c, 2);
+      this.plant(c, 2);
     }
   }
 
@@ -471,8 +520,7 @@ export class Landmarks {
         const skirt = this.cyl(t, 0, 2.7 - k * 0.55, h * 0.34, m.fir, 0, h * (0.32 + k * 0.18), 0, 8);
         skirt.rotation.y = k * 0.5;
       }
-      this.bakeGroup(t);
-      this.block(t, 3);
+      this.plant(t, 3);
     }
   }
 
@@ -672,20 +720,12 @@ export class Landmarks {
     // Skyline: tall towers far off on the right, all along the route
     for (let i = 0; i < 26; i++) {
       const t = i / 25;
-      const g = this.placeAt(t, 90 + Math.random() * 80);
+      // (built later, in finish(): a tower must not stand in a river or on a road)
+      const lateral = 90 + Math.random() * 80;
       const w = 8 + Math.random() * 10;
       const h = 22 + Math.random() * 60 * (1 - Math.abs(t - 0.55)); // tallest near the middle
       const d = w * (0.7 + Math.random() * 0.5);
-      const facade = facades[i % facades.length];
-      this.tint(this.box(g, w, h, d, m.windows, 0, h / 2, 0), facade);
-      // Taller ones step in toward the top, like the old Chicago towers
-      if (h > 42) {
-        this.tint(this.box(g, w * 0.7, h * 0.28, d * 0.7, m.windows, 0, h * 1.14, 0), facade);
-        this.box(g, w * 0.74, 0.8, d * 0.74, m.darkMetal, 0, h * 1.28, 0);
-      }
-      this.box(g, w * 1.03, 0.9, d * 1.03, m.darkMetal, 0, h + 0.2, 0); // roof edge
-      if (Math.random() < 0.4) this.box(g, 0.3, 8, 0.3, m.darkMetal, 0, h * (h > 42 ? 1.28 : 1) + 4, 0); // antenna
-      this.bakeGroup(g);
+      this.towers.push({ t, lateral, w, h, d, facade: facades[i % facades.length], antenna: Math.random() < 0.4 });
     }
 
     // Brick warehouses on the left, far enough out that the chase camera
@@ -725,12 +765,43 @@ export class Landmarks {
     this.box(gan, 0.4, 8.5, 0.4, m.galvanized, 9.2, 4.25, 0);
     this.box(gan, 13.8, 0.5, 0.5, m.galvanized, 2.5, 8.5, 0);
     this.box(gan, 13.8, 0.15, 0.8, m.galvanized, 2.5, 8.8, 0); // walkway
-    for (const [x, lamp] of [[0, m.signalGreen], [5, m.signalRed]] as const) {
+    // One signal over each track. (The lamps are drawn by Signals: they change)
+    gan.updateMatrixWorld(true);
+    for (const [x, track] of [[0, 'main'], [5, 'next']] as const) {
       this.box(gan, 0.6, 1.6, 0.5, m.darkMetal, x, 7.4, -0.1);
-      this.box(gan, 0.3, 0.3, 0.05, lamp, x, 7.8, -0.38);
-      this.box(gan, 0.3, 0.3, 0.05, m.darkMetal, x, 7.2, -0.38);
+      this.signalHeads.push({
+        dist: 0.56 * this.track.totalLength, track,
+        green: new THREE.Vector3(x, 7.8, -0.42).applyMatrix4(gan.matrixWorld),
+        red: new THREE.Vector3(x, 7.2, -0.42).applyMatrix4(gan.matrixWorld),
+      });
     }
     this.bakeGroup(gan);
+  }
+
+  /** The skyline's towers, waiting for finish() */
+  private towers: Tower[] = [];
+
+  /** One tower, moved along the line until it's clear of water and roads */
+  private buildTower(o: Tower, riverEdge: (x: number, z: number) => number): void {
+    const m = this.mat;
+    const { w, h, d } = o;
+    const clear = Math.max(w, d) * 0.75 + 2;
+    let g = this.placeAt(o.t, o.lateral);
+    for (let step = 1; step <= 12; step++) {
+      const { x, z } = g.position;
+      if (riverEdge(x, z) > clear && !this.onRoad(x, z, clear)) break;
+      // a little further along, then a little further back, and so on
+      g = this.placeAtDist(o.t * this.track.totalLength + (step % 2 ? 1 : -1) * Math.ceil(step / 2) * 9, o.lateral);
+    }
+    this.tint(this.box(g, w, h, d, m.windows!, 0, h / 2, 0), o.facade);
+    // Taller ones step in toward the top, like the old Chicago towers
+    if (h > 42) {
+      this.tint(this.box(g, w * 0.7, h * 0.28, d * 0.7, m.windows!, 0, h * 1.14, 0), o.facade);
+      this.box(g, w * 0.74, 0.8, d * 0.74, m.darkMetal, 0, h * 1.28, 0);
+    }
+    this.box(g, w * 1.03, 0.9, d * 1.03, m.darkMetal, 0, h + 0.2, 0); // roof edge
+    if (o.antenna) this.box(g, 0.3, 8, 0.3, m.darkMetal, 0, h * (h > 42 ? 1.28 : 1) + 4, 0);
+    this.bakeGroup(g);
   }
 
   // ------------------------------------------------------------------
@@ -792,8 +863,7 @@ export class Landmarks {
       const g = this.placeClear(() => [0.05 + Math.random() * 0.9, 10 + Math.random() * 18], 4);
       if (!g) continue;
       this.buildPalm(g, 6 + Math.random() * 4);
-      this.bakeGroup(g);
-      this.block(g, 2.5);
+      this.plant(g, 2.5);
     }
   }
 
@@ -850,22 +920,83 @@ export class Landmarks {
       origin.y = GROUND_Y;
       this.crossings.push({
         dist, active: false, timer: 99, gateAngle: 1, gates: [], lamps: [],
-        car: new THREE.Group(), carX: spec.far - 5, carDir: -1, carSpeed: CAR_SPEED, carWait: 0,
+        car: new THREE.Group(), carX: 105, carDir: -1, carSpeed: CAR_SPEED, carWait: 0, lane: 1.6,
         near: spec.near, far: spec.far,
         origin, right: tp.right.clone(), forward: tp.forward.clone(),
+        line: new AcrossLine({ x: origin.x, z: origin.z, rightX: tp.right.x, rightZ: tp.right.z, straight: ROAD_STRAIGHT }),
+        heights: [],
       });
     }
   }
 
   /** Is (x, z) on (or within `margin` m of) a crossing road? */
   private onRoad(x: number, z: number, margin = 0): boolean {
+    const road = this.roadNear(x, z);
+    return !!road && road.away < margin;
+  }
+
+  /** The nearest crossing road to a spot (null if none is close). The ground is levelled along it: see Terrain */
+  roadNear(x: number, z: number): RoadNear | null {
+    let best: RoadNear | null = null;
     for (const c of this.crossings) {
-      const dx = x - c.origin.x, dz = z - c.origin.z;
-      const lat = dx * c.right.x + dz * c.right.z;
-      const along = dx * c.forward.x + dz * c.forward.z;
-      if (Math.abs(along) < 3.25 + margin && lat > -c.near - margin && lat < c.far + margin) return true;
+      const away = c.line.distanceTo(x, z) - ROAD_HALF;
+      if (away > 40 || (best && away >= best.away)) continue;
+      const out = c.line.outAt(x);
+      if (out < -c.near - 3 || out > c.far + 3) continue;
+      const p = c.line.pointAt(out);
+      best = { away, out, x: p.x, z: p.z };
     }
-    return false;
+    return best;
+  }
+
+  /**
+   * The roads away from the crossings, laid over the hills.
+   * One mesh for all of them: asphalt and centre line are vertex colours.
+   */
+  private finishRoads(ground: (x: number, z: number) => number): void {
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    // (a shade lighter than the asphalt at the crossing: this material has no shine)
+    const grey = new THREE.Color(0x4c4c50), paint = new THREE.Color(0xe8e0a0);
+    for (const c of this.crossings) {
+      for (let out = -c.near; out <= c.far; out += ROAD_STEP) {
+        const p = c.line.pointAt(out);
+        c.heights.push(Math.abs(out) <= ROAD_STRAIGHT ? 0 : ground(p.x, p.z) - GROUND_Y);
+      }
+      /** One cross-section of a strip `half` metres either side of the centre line (joined to the last one) */
+      const section = (out: number, half: number, colour: THREE.Color, lift: number, join: boolean) => {
+        const p = c.line.pointAt(out), a = c.line.pointAt(out - 1), b = c.line.pointAt(out + 1);
+        const l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        const nx = (b.z - a.z) / l, nz = -(b.x - a.x) / l; // across the road
+        // Level across, and never under the ground on either side
+        const y = Math.max(...[-ROAD_HALF, 0, ROAD_HALF].map((w) => ground(p.x + nx * w, p.z + nz * w))) + lift;
+        const n = pos.length / 3;
+        for (const w of [-half, half]) {
+          pos.push(p.x + nx * w, y, p.z + nz * w);
+          col.push(colour.r, colour.g, colour.b);
+        }
+        if (join) idx.push(n - 2, n, n - 1, n - 1, n, n + 1);
+      };
+      for (const [from, to] of [[-c.near, -ROAD_STRAIGHT], [ROAD_STRAIGHT, c.far]]) {
+        for (let out = from; out <= to; out += ROAD_STEP) section(out, ROAD_HALF, grey, 0.05, out > from);
+        // The painted centre line, dashed like the part by the crossing
+        for (let out = from + 1; out < to - 2; out += 4) {
+          section(out, 0.075, paint, 0.08, false);
+          section(out + 2, 0.075, paint, 0.08, true);
+        }
+      }
+    }
+    if (!pos.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    // (pulled a touch toward the camera, so it never flickers against the ground far away)
+    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({
+      vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    mesh.receiveShadow = true;
+    mesh.name = 'far-roads';
+    this.group.add(mesh);
   }
 
   /**
@@ -887,7 +1018,8 @@ export class Landmarks {
     for (const crossing of this.crossings) {
       const s = this.placeAtDist(crossing.dist, 0); // static parts
       const a = this.placeAtDist(crossing.dist, 0); // moving parts
-      const { near, far } = crossing;
+      // (just the flat part by the track; finishRoads lays the rest)
+      const near = Math.min(crossing.near, ROAD_STRAIGHT), far = Math.min(crossing.far, ROAD_STRAIGHT);
 
       // Road (runs across the track along local x), with a dashed centre line
       const roadLen = near + far;
@@ -1075,6 +1207,11 @@ export class Landmarks {
   /** Track distances of the level crossings */
   get crossingDistances(): number[] { return this.crossings.map((c) => c.dist); }
 
+  /** Would a river along this line (`half` = half its width) run through a landmark? */
+  inTheWayOf(line: AcrossLine, half: number, from: number): boolean {
+    return this.blockers.some((b) => !b.plant && line.outAt(b.x) > from && line.distanceTo(b.x, b.z) < half + b.r + 1);
+  }
+
   /** True if trees/rocks shouldn't be placed at (x, z): roads and landmarks */
   blocks(x: number, z: number): boolean {
     for (const b of this.blockers) {
@@ -1159,8 +1296,20 @@ export class Landmarks {
     const laneZ = c.carDir < 0 ? 1.6 : -1.6;
     const yaw = c.carDir < 0 ? -Math.PI / 2 : Math.PI / 2;
     const k = Math.min(1, dt * 1.5);
-    c.car.position.x = c.carX;
-    c.car.position.z += (laneZ - c.car.position.z) * k;
+    c.lane += (laneZ - c.lane) * k;
     c.car.rotation.y += (yaw - c.car.rotation.y) * k;
+    if (Math.abs(c.carX) <= ROAD_STRAIGHT) {
+      c.car.visible = true;
+      c.car.position.set(c.carX, 0, c.lane);
+      return;
+    }
+    // Out on the open road: follow it over the land. Gone from sight at the horizon
+    c.car.visible = c.carWait <= 0;
+    if (!c.car.visible) return;
+    const p = c.line.pointAt(c.carX);
+    const dx = p.x - c.origin.x, dz = p.z - c.origin.z;
+    const i = (c.carX + c.near) / ROAD_STEP, i0 = Math.max(0, Math.min(c.heights.length - 2, Math.floor(i)));
+    const y = c.heights.length > 1 ? c.heights[i0] + (c.heights[i0 + 1] - c.heights[i0]) * Math.min(1, i - i0) : 0;
+    c.car.position.set(dx * c.right.x + dz * c.right.z, y + 0.05, dx * c.forward.x + dz * c.forward.z + c.lane);
   }
 }
