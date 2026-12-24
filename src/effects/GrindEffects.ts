@@ -248,14 +248,12 @@ export class GrindEffects {
    * @param dir - 1 rolling forward, -1 backward: sparks, dust and spray trail behind
    */
   setState(track: RailTrack, grinderPosition: number, grinding: boolean, avgPressure: number, dir = 1): void {
-    const len = track.totalLength;
-    const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
     // Reduced flashing: keep the glow, lose the random flicker
     const flicker = getSettings().reducedFlashing ? 0.2 : 1;
 
     // Work lights follow the consist; steady when idle, flickering while grinding
     for (let li = 0; li < this.lights.length; li++) {
-      const tp = track.getTrackPoint(clamp(grinderPosition + LIGHT_OFFSETS[li]));
+      const tp = track.getTrackPoint(grinderPosition + LIGHT_OFFSETS[li]);
       this.lights[li].position.copy(tp.position);
       this.lights[li].position.y += 2.5;
       const intensity = li === 0 ? 4
@@ -275,7 +273,7 @@ export class GrindEffects {
     let i = 0;
     for (const carOff of GRIND_CAR_OFFSETS) {
       for (const stoneZ of STONE_Z) {
-        const tp = track.getTrackPoint(clamp(grinderPosition + carOff + stoneZ));
+        const tp = track.getTrackPoint(grinderPosition + carOff + stoneZ);
         for (let r = 0; r < 2; r++) {
           const ep = this.emitPool[i++];
           ep.position.copy(tp.position).addScaledVector(tp.right, ep.side * STONE_X);
@@ -295,7 +293,7 @@ export class GrindEffects {
     // where it matters; by day it's a subtle warm tint)
     const poolBase = (0.15 + 0.6 * this.darkness) * Math.min(1.6, p) * (this.sparkMode === 'off' ? 0.6 : 1);
     for (let c = 0; c < GRIND_CAR_OFFSETS.length; c++) {
-      const tp = track.getTrackPoint(clamp(grinderPosition + GRIND_CAR_OFFSETS[c]));
+      const tp = track.getTrackPoint(grinderPosition + GRIND_CAR_OFFSETS[c]);
       const target = poolBase * (1 + (Math.random() - 0.5) * 0.35 * flicker) * (1 + this.pulse * 1.2);
       this.pools.set(c, tp.position, tp.forward, target, this.lastDt);
     }

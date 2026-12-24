@@ -14,12 +14,14 @@ import {
   bareCrownGeometry, pineGeometry, rockGeometry, type PlantLook,
 } from './plants';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
-import type { RailTrack } from '../rail/RailTrack';
+import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 import { createBallastGeometry, createBallastMaterial } from './trackBed';
-import { Terrain, valueNoise, worldGround, FORMATION_LEFT, FORMATION_RIGHT, FORMATION_SLOPE, FORMATION_TOP } from './Terrain';
+import { Terrain, valueNoise, worldGround, FORMATION_LEFT, FORMATION_RIGHT, FORMATION_SLOPE, FORMATION_TOP, type RoadNear } from './Terrain';
 import { Lineside } from './Lineside';
 import { buildRidgelines } from './Ridgelines';
 import { QUALITY_PRESETS, loadQuality } from '../core/quality';
+import { seededRandom } from '../game/defects';
+import type { SignalHead } from './Signals';
 
 /**
  * The strip on the track's left (m from the centre line) that trees keep out
@@ -27,6 +29,13 @@ import { QUALITY_PRESETS, loadQuality } from '../core/quality';
  */
 const CHASE_VIEW_NEAR = 4.5;
 const CHASE_VIEW_FAR = 21;
+
+/**
+ * The land past the ends of the job (m): everything grows on for PLANTS_ON
+ * metres, and trees (all you can make out further away) as far as TREES_ON.
+ */
+const PLANTS_ON = 110;
+const TREES_ON = 600;
 
 export interface EnvironmentOptions {
   /**
@@ -37,6 +46,9 @@ export interface EnvironmentOptions {
   clearSide?: { side: -1 | 1; beyond: number };
   /** Extra no-scenery areas (roads, landmarks): return true to keep (x, z) clear */
   blocked?: (x: number, z: number) => boolean;
+  /** Rivers and roads the ground makes way for (see TerrainOptions) */
+  river?: (x: number, z: number) => number;
+  road?: (x: number, z: number) => RoadNear | null;
   /** 0..1 snow on the trees, grass and hills (snowy routes) */
   snow?: number;
   /** How much woodland: 1 = forest (default), lower = open country */
@@ -173,16 +185,22 @@ export class Environment {
    */
   private buildCenterLookup(): void {
     if (!this.track) return;
-    for (let d = 0; d < this.track.totalLength; d += 2) {
+    const len = this.track.totalLength;
+    for (let d = -RUN_ON; d < len + RUN_ON; d += 2) {
       const p = this.track.getTrackPoint(d).position;
       this.centerLookup.push({ z: p.z, x: p.x });
+      if (d >= 0 && d < len) this.jobZEnd = p.z;
     }
+    this.jobZStart = this.track.getTrackPoint(0).position.z;
   }
 
-  /** Furthest z the scenery needs to cover (the end of the route, plus a margin) */
+  /** Where the job starts and stops on the map (z). The line and the land go on: see the "run-on" parts below */
+  private jobZStart = -10;
+  private jobZEnd = 350;
+
+  /** The end of the route, plus a margin (z) */
   private get zEnd(): number {
-    const t = this.centerLookup;
-    return t.length ? t[t.length - 1].z + 20 : 370;
+    return this.jobZEnd + 20;
   }
 
   /** Scenery counts were tuned for a ~390 m stretch; longer routes get more */
@@ -261,6 +279,11 @@ export class Environment {
     if (this.isInClearZone(x, z)) return true;
     if (this.options.blocked?.(x, z)) return true;
     if (!this.track) return Math.abs(x - this.trackCenterX(z)) < 8;
+    // Past the ends of the job the line runs nearly straight up the map: just measure across
+    if (z < this.jobZStart || z > this.jobZEnd) {
+      const lat = (x - this.trackCenterX(z)) * this.rightSign;
+      return lat > -7 && lat < 12;
+    }
     if (this.occupancyGrid) {
       const cell = Environment.GRID_CELL;
       return this.occupancyGrid.has(`${Math.floor(x / cell)},${Math.floor(z / cell)}`);
@@ -272,7 +295,7 @@ export class Environment {
     if (!this.track) {
       return { x: this.trackCenterX(dist) + lateralOffset, y: -0.6, z: dist, angle: 0 };
     }
-    const tp = this.track.getTrackPoint(Math.max(0, Math.min(this.track.totalLength - 1, dist)));
+    const tp = this.track.getTrackPoint(dist);
     return {
       x: tp.position.x + tp.right.x * lateralOffset,
       y: tp.position.y - 0.15,
@@ -298,14 +321,15 @@ export class Environment {
   }
 
   private addTerrain(): void {
-    const t = this.centerLookup;
-    const zStart = t.length ? t[0].z : -10;
+    const zStart = this.jobZStart;
     const right = this.track ? this.track.getTrackPoint(1).right.x : 1;
     this.terrain = new Terrain((z) => this.trackCenterX(z), zStart, this.zEnd - 20, right, worldGround.region, {
       clearSide: this.options.clearSide,
       blocked: this.options.blocked,
       snow: this.options.snow,
       mountains: this.options.mountains,
+      river: this.options.river,
+      road: this.options.road,
       detail: this.detail,
     });
     // Swap it into the game's ground mesh (keeps its texture, tint and cloud shadows)
@@ -322,12 +346,14 @@ export class Environment {
     if (!this.track) return;
     const trackLen = this.track.totalLength;
     const piece = 5;
+    // (all the way out into the haze, like the track on it)
+    const from = -RUN_ON + piece / 2, to = trackLen + RUN_ON;
     const width = FORMATION_LEFT + FORMATION_RIGHT;
     // 0.65 m deep: its sloping sides reach right down into the ditches
     const geo = createBallastGeometry(width, width + FORMATION_SLOPE * 2, 0.65, piece + 0.3);
     // Dirtier, browner stone than the clean ballast under the ties
     const mat = createBallastMaterial(0xc2b6a2);
-    const count = Math.ceil(trackLen / piece);
+    const count = Math.ceil((to - from) / piece);
     const inst = new THREE.InstancedMesh(geo, mat, count);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
@@ -335,7 +361,7 @@ export class Environment {
     const one = new THREE.Vector3(1, 1, 1);
     const p = new THREE.Vector3();
     let idx = 0;
-    for (let d = piece / 2; d < trackLen; d += piece) {
+    for (let d = from; d < to; d += piece) {
       const tp = this.track.getTrackPoint(d);
       if (this.options.blocked?.(tp.position.x, tp.position.z)) continue;
       // centred between the left edge and the right edge (past the freight track)
@@ -373,6 +399,58 @@ export class Environment {
     return out;
   }
 
+  /**
+   * The same past both ends of the job, where the line runs on: as thick as
+   * on the job at first, thinner further out where the haze hides it.
+   * @param perMetre - how many to try per metre of line at full thickness
+   * @param reach - how far past the ends (m)
+   */
+  private scatterOn(perMetre: number, near: number, far: number, reach: number, keepViewClear: boolean): { x: number; z: number; u: number }[] {
+    const out: { x: number; z: number; u: number }[] = [];
+    const n = Math.round(perMetre * reach * 2);
+    const r = this.farRandom;
+    for (let i = 0; i < n; i++) {
+      const u = r() * reach;          // metres past the end of the job
+      const start = r() < 0.5;
+      const side = r() > 0.5 ? 1 : -1;
+      const across = near + r() * (far - near);
+      if (r() > 1 - Math.max(0, u - 120) / reach * 0.7) continue;
+      const z = start ? this.jobZStart - 10 - u : this.zEnd + 10 + u;
+      const x = this.trackCenterX(z) + side * across;
+      if (this.isOnTrack(x, z) || (keepViewClear && u < 90 && this.inChaseView(x, z))) continue;
+      out.push({ x, z, u });
+    }
+    return out;
+  }
+
+  /**
+   * Random numbers for everything past the ends of the job. Kept apart from
+   * Math.random, so the job's own scenery is the same with or without it.
+   */
+  private farRandom = seededRandom(90210);
+  /** Random numbers for colouring a field: the job's plants first, then `far` ones past its ends */
+  private fieldRandom(jobPlants: number): () => number {
+    let left = jobPlants * 2; // (plantField draws two per plant)
+    return () => (left-- > 0 ? Math.random() : this.farRandom());
+  }
+  /** +1 if the track's right-hand side is +x */
+  private get rightSign(): number {
+    return this.track ? Math.sign(this.track.getTrackPoint(1).right.x) || 1 : 1;
+  }
+
+  /**
+   * Trees far past the ends of the job: one mesh per end, without shadows
+   * (nobody could see them), so an end behind the camera costs nothing.
+   */
+  private addFarTrees(places: { x: number; z: number; u: number }[], geo: () => THREE.BufferGeometry,
+                      place: (x: number, z: number) => THREE.Matrix4, palette: number[], snow: number, solid: boolean): void {
+    for (const start of [true, false]) {
+      const here = places.filter((p) => (p.z < this.jobZStart) === start).map((p) => place(p.x, p.z));
+      const inst = here.length ? plantField(geo(), plantMaterial(solid, true, 5), here, palette, snow, this.farRandom) : null;
+      if (inst) this.group.add(inst);
+    }
+  }
+
   /** Position + turn + size as a matrix (sy: height, s: width) */
   private place(x: number, y: number, z: number, turn: number, s: number, sy: number, tilt = 0): THREE.Matrix4 {
     return new THREE.Matrix4().compose(
@@ -387,6 +465,7 @@ export class Environment {
     const snow = this.snowy;
     const look = this.plants;
     const trunks: THREE.Matrix4[] = [];
+    const farTrunks: THREE.Matrix4[] = []; // (past the ends of the job)
 
     // Firs, in all sizes from sapling to full grown
     const pines: THREE.Matrix4[] = [];
@@ -399,7 +478,22 @@ export class Environment {
       pines.push(this.place(x, y + 2.05 * size, z, turn, size * 1.15 * slim, size * 1.45));
     }
     const own = new THREE.Color(look.pine[0]);
-    const pine = plantField(pineGeometry(snow, own), plantMaterial(true, true, 5), pines, look.pine, snow, Math.random);
+    // The same woods carry on past the ends of the job
+    const r = this.farRandom;
+    const jobPines = pines.length;
+    const farPines = this.scatterOn(1.03 * density, 5, 50, TREES_ON, true);
+    for (const { x, z, u } of farPines) {
+      if (u > PLANTS_ON) continue; // (those are drawn separately, below)
+      const size = 0.65 + Math.pow(r(), 1.5) * 1.35, slim = 0.8 + r() * 0.25, turn = r() * Math.PI * 2;
+      const y = this.gy(x, z);
+      farTrunks.push(this.place(x, y + 0.6 * size, z, turn, size, size));
+      pines.push(this.place(x, y + 2.05 * size, z, turn, size * 1.15 * slim, size * 1.45));
+    }
+    this.addFarTrees(farPines.filter((p) => p.u > PLANTS_ON), () => pineGeometry(snow, own), (x, z) => {
+      const size = 0.65 + Math.pow(r(), 1.5) * 1.35;
+      return this.place(x, this.gy(x, z) + 1.6 * size, z, r() * 6.28, size * 1.05, size * 1.45); // (low enough to hide that it has no trunk)
+    }, look.pine, snow, true);
+    const pine = plantField(pineGeometry(snow, own), plantMaterial(true, true, 5), pines, look.pine, snow, this.fieldRandom(jobPines));
 
     // Broadleaf trees. In winter they are bare branches, not brown balls
     const bare = season === 'winter' && worldGround.region !== 'coast' && worldGround.region !== 'desert';
@@ -412,9 +506,22 @@ export class Environment {
       crowns.push(this.place(x, y + 2.55 * size, z, turn, size * (1.15 + Math.random() * 0.25), size * (1 + Math.random() * 0.2)));
     }
     const leaves = bare ? SEASON_LOOK.winter.canopy : season === 'summer' ? look.leaf : SEASON_LOOK[season].canopy;
-    const crown = plantField(
-      bare ? bareCrownGeometry() : crownGeometry(snow, new THREE.Color(leaves[0])),
-      plantMaterial(!bare, true, 5), crowns, leaves, bare ? 0 : snow, Math.random);
+    const crownShape = () => (bare ? bareCrownGeometry() : crownGeometry(snow, new THREE.Color(leaves[0])));
+    const jobCrowns = crowns.length;
+    const farCrowns = this.scatterOn(0.26 * Math.min(1, density * 1.5), 6, 45, TREES_ON, true);
+    for (const { x, z, u } of farCrowns) {
+      if (u > PLANTS_ON) continue;
+      const size = 0.9 + r() * 0.8, turn = r() * Math.PI * 2;
+      const y = this.gy(x, z);
+      farTrunks.push(this.place(x, y + 0.75 * size, z, turn, size, size * 1.2));
+      crowns.push(this.place(x, y + 2.55 * size, z, turn, size * (1.15 + r() * 0.25), size * (1 + r() * 0.2)));
+    }
+    this.addFarTrees(farCrowns.filter((p) => p.u > PLANTS_ON), crownShape, (x, z) => {
+      const size = 0.9 + r() * 0.8;
+      return this.place(x, this.gy(x, z) + 1.7 * size, z, r() * 6.28, size * 1.25, size * 1.15);
+    }, leaves, bare ? 0 : snow, !bare);
+    trunks.push(...farTrunks);
+    const crown = plantField(crownShape(), plantMaterial(!bare, true, 5), crowns, leaves, bare ? 0 : snow, this.fieldRandom(jobCrowns));
 
     const trunkGeo = new THREE.CylinderGeometry(0.08, 0.15, 1.5, 6);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6a4a34, roughness: 0.95 });
@@ -440,7 +547,13 @@ export class Environment {
         return this.place(x, this.gy(x, z) - 0.05, z, Math.random() * Math.PI * 2, size, size * (0.8 + Math.random() * 0.4));
       });
     const own = new THREE.Color(look.bush[0]);
-    const inst = plantField(bushGeometry(this.snowy, own), plantMaterial(true, true, 3.5), places, look.bush, this.snowy, Math.random);
+    const jobBushes = places.length, r = this.farRandom;
+    for (const { x, z } of this.scatterOn(0.67 * look.bushAmount, 6, 34, PLANTS_ON, false)) {
+      if (valueNoise(x / 16, z / 16, 5) <= 0.42) continue;
+      const size = 0.5 + r() * 0.8;
+      places.push(this.place(x, this.gy(x, z) - 0.05, z, r() * 6.28, size, size * (0.8 + r() * 0.4)));
+    }
+    const inst = plantField(bushGeometry(this.snowy, own), plantMaterial(true, true, 3.5), places, look.bush, this.snowy, this.fieldRandom(jobBushes));
     if (!inst) return;
     inst.castShadow = true;
     this.group.add(inst);
@@ -454,7 +567,12 @@ export class Environment {
       return this.place(x, this.gy(x, z), z, Math.random() * Math.PI * 2, size, size * (0.7 + Math.random() * 0.5), (Math.random() - 0.5) * 0.5);
     });
     const own = new THREE.Color(look.rock[0]);
-    const inst = plantField(rockGeometry(this.snowy, own), plantMaterial(true, false, 3.5), places, look.rock, this.snowy, Math.random);
+    const jobRocks = places.length, r = this.farRandom;
+    for (const { x, z } of this.scatterOn(0.31, 6, 34, PLANTS_ON, false)) {
+      const size = 0.3 + Math.pow(r(), 3) * 1.3;
+      places.push(this.place(x, this.gy(x, z), z, r() * 6.28, size, size * (0.7 + r() * 0.5), (r() - 0.5) * 0.5));
+    }
+    const inst = plantField(rockGeometry(this.snowy, own), plantMaterial(true, false, 3.5), places, look.rock, this.snowy, this.fieldRandom(jobRocks));
     if (!inst) return;
     inst.castShadow = true;
     this.group.add(inst);
@@ -476,32 +594,40 @@ export class Environment {
     const n = Math.min(24000, Math.round(len * perMetre));
     const tufts: THREE.Matrix4[] = [];
     const flowers: THREE.Matrix4[] = [];
-    for (let i = 0; i < n; i++) {
-      const z = this.rand(-15, this.zEnd + 5);
-      const side = Math.random() < 0.5 ? -1 : 1;
+    /** Try to grow one tuft (and maybe a flower) at z */
+    const tuft = (z: number, random: () => number) => {
+      const side = random() < 0.5 ? -1 : 1;
       // Squared: most of it grows near the line, where you can see it
-      const r = Math.random();
+      const r = random();
       const out = 0.7 + r * r * 30;
       const edge = side < 0 ? FORMATION_LEFT : FORMATION_RIGHT;
       const x = this.trackCenterX(z) + side * right * (edge + out);
-      if (this.isInClearZone(x, z) || this.options.blocked?.(x, z)) continue;
+      if (this.isInClearZone(x, z) || this.options.blocked?.(x, z)) return;
       const shoulder = out < 2.4;
       const drift = valueNoise(x / 7, z / 7, 21) * 0.7 + valueNoise(x / 2.3, z / 2.3, 22) * 0.3;
-      if (!shoulder && drift < 0.36) continue;
+      if (!shoulder && drift < 0.36) return;
       const y = this.gy(x, z) - 0.04;
-      const h = look.grassHeight * (0.5 + Math.random() * 0.6) * (shoulder ? 1.15 : 0.25 + drift * 0.95);
-      const w = (0.55 + Math.random() * 0.45) * (0.8 + out * 0.05) * Math.max(0.7, look.grassHeight * 1.5);
-      tufts.push(this.place(x, y, z, Math.random() * Math.PI * 2, w, h, (Math.random() - 0.5) * 0.3));
+      const h = look.grassHeight * (0.5 + random() * 0.6) * (shoulder ? 1.15 : 0.25 + drift * 0.95);
+      const w = (0.55 + random() * 0.45) * (0.8 + out * 0.05) * Math.max(0.7, look.grassHeight * 1.5);
+      tufts.push(this.place(x, y, z, random() * Math.PI * 2, w, h, (random() - 0.5) * 0.3));
       // Flowers grow in patches among the grass
-      if (look.flowers.length && !snow && valueNoise(x / 9, z / 9, 33) > 0.66 && Math.random() < 0.35) {
-        const s = 0.8 + Math.random() * 0.7 + out * 0.03;
-        flowers.push(this.place(x + 0.1, y, z + 0.1, Math.random() * Math.PI * 2, s, 0.7 + h));
+      if (look.flowers.length && !snow && valueNoise(x / 9, z / 9, 33) > 0.66 && random() < 0.35) {
+        const s = 0.8 + random() * 0.7 + out * 0.03;
+        flowers.push(this.place(x + 0.1, y, z + 0.1, random() * Math.PI * 2, s, 0.7 + h));
       }
+    };
+    for (let i = 0; i < n; i++) tuft(this.rand(-15, this.zEnd + 5), Math.random);
+    const jobTufts = tufts.length, jobFlowers = flowers.length;
+    // The first stretch past each end too, thinning out as it goes
+    const r = this.farRandom;
+    for (let i = Math.round((n / len) * PLANTS_ON); i > 0; i--) {
+      const u = r() * r() * PLANTS_ON * 1.3;
+      tuft(r() < 0.5 ? this.jobZStart - 5 - u : this.zEnd + 5 + u, r);
     }
     const grass = plantField(grassGeometry(), plantMaterial(false, true, 1.5), tufts,
-      snow ? [0xd8d4c4, 0xc4bca4, 0xe6e8ea] : look.grass, 0, Math.random);
+      snow ? [0xd8d4c4, 0xc4bca4, 0xe6e8ea] : look.grass, 0, this.fieldRandom(jobTufts));
     if (grass) { grass.receiveShadow = true; this.group.add(grass); }
-    const bloom = plantField(flowerGeometry(), plantMaterial(true, true, 1.5), flowers, look.flowers, 0, Math.random);
+    const bloom = plantField(flowerGeometry(), plantMaterial(true, true, 1.5), flowers, look.flowers, 0, this.fieldRandom(jobFlowers));
     if (bloom) this.group.add(bloom);
   }
 
@@ -534,6 +660,7 @@ export class Environment {
       skip: (x, z) => this.isInClearZone(x, z) || !!this.options.blocked?.(x, z),
       clearSide: this.options.clearSide?.side,
       random: Math.random,
+      farRandom: this.farRandom,
     });
     this.group.add(lineside.group);
   }
@@ -544,28 +671,43 @@ export class Environment {
     const signMat = new THREE.MeshStandardMaterial({ color: 0xcccc00 });
     const len = this.track ? this.track.totalLength : 350;
 
+    /** Add a part to a group with its middle `y` metres up. (`add` returns the group, not the part: position the part itself) */
+    const part = (g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, y: number) => {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.y = y;
+      g.add(mesh);
+    };
+
     // Mileposts (beyond the adjacent track, so passing trains miss them)
-    for (let d = 50; d < len; d += 50) {
+    for (let d = -300; d < len + 300; d += 50) {
+      if (d === 0) continue; // (the first signal stands there)
       const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.05, 1, 0.05), metalMat)).position.y = 0.5;
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.18, 0.25), signMat)).position.y = 0.9;
+      part(g, new THREE.BoxGeometry(0.05, 1, 0.05), metalMat, 0.5);
+      part(g, new THREE.BoxGeometry(0.25, 0.18, 0.03), signMat, 0.9); // (its face along the track, to be read from a train)
       this.placeLineside(g, d, 7.4);
     }
 
-    // Signals (also beyond the adjacent track)
-    const redMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.5 });
-    const greenMat = new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x00ff00, emissiveIntensity: 0.5 });
-    for (const d of [8, Math.round(len * 0.45) + 12]) {
+    // Signals for the freight track (beyond it, on the right). Only the posts:
+    // the lamps change as trains pass, so world/Signals.ts draws them
+    for (const want of [8, Math.round(len * 0.45) + 12]) {
       const g = new THREE.Group();
-      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 5, 6), metalMat)).position.y = 2.5;
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.7, 0.35), metalMat)).position.y = 5.2;
-      // Lamps face back down the track, toward oncoming trains
-      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 4), redMat)).position.set(0, 5.4, -0.18);
-      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 4), greenMat)).position.set(0, 5.0, -0.18);
-      this.placeLineside(g, d, 7.6);
+      part(g, new THREE.CylinderGeometry(0.06, 0.08, 5.6, 6), metalMat, 2.8);
+      part(g, new THREE.BoxGeometry(0.45, 1.1, 0.18), metalMat, 5.2);
+      // Something in the way (a crossing, a bridge)? Stand it a bit further along
+      let d = want;
+      while (d < want + 120 && !this.placeLineside(g, d, 7.6)) d += 10;
+      if (!g.parent) continue;
+      g.updateMatrixWorld(true);
+      // Lamps face back down the track, toward trains coming up it
+      this.signalHeads.push({
+        dist: d, track: 'next',
+        green: new THREE.Vector3(0, 5.45, -0.14).applyMatrix4(g.matrixWorld),
+        red: new THREE.Vector3(0, 4.95, -0.14).applyMatrix4(g.matrixWorld),
+      });
     }
   }
-
+  /** Signals built by addTrackSideDetails (their lamps are drawn by world/Signals.ts) */
+  readonly signalHeads: SignalHead[] = [];
 
   // ---- MOUNTAINS ----
   /**
@@ -575,10 +717,9 @@ export class Environment {
   private addDistantMountains(): void {
     const scale = this.options.mountains ?? 1;
     if (scale <= 0) return; // flat country: an open horizon
-    const t = this.centerLookup;
     const ridges = buildRidgelines({
       centre: (z) => this.trackCenterX(z),
-      zStart: t.length ? t[0].z : -10,
+      zStart: this.jobZStart,
       zEnd: this.zEnd,
       rightSign: this.track ? Math.sign(this.track.getTrackPoint(1).right.x) || 1 : 1,
       region: worldGround.region,

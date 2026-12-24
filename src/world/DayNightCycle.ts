@@ -22,6 +22,7 @@ import type { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPas
 import { SkyDome } from './SkyDome';
 import type { GradeUniforms } from '../core/Engine';
 import type { Region } from '../types/rail';
+import { FAR_VIEW } from '../core/viewDistance';
 import { registerGroundMesh, worldGround } from './Terrain';
 
 interface TimePreset {
@@ -453,6 +454,8 @@ export class DayNightCycle {
       const fog = this.scene.fog as THREE.Fog;
       fog.near *= this.fogScale;
       fog.far *= this.fogScale;
+      // Everything must be lost in the haze before the camera stops drawing it
+      if (this.fogScale > 1) fog.far = Math.min(fog.far, FAR_VIEW * 0.94);
     }
 
     // Grinding in the dark: lift exposure so the sparks light up the scene

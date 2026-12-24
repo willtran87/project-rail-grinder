@@ -33,7 +33,7 @@ export interface SectionCompleteInfo {
 }
 
 /** Seconds after the section is done before the freight is sent */
-const FREIGHT_DELAY = 2;
+const FREIGHT_DELAY = 0.5;
 
 export class Celebrations {
   /** Sections finished since the last celebration freight, and the gap wanted */
@@ -84,7 +84,7 @@ export class Celebrations {
     if (this.freightIn > 0) return;
     this.freightIn = -1;
     // (If a train is already passing, wait for the next section instead)
-    if (this.game.world.passingTrain.celebratePass(this.game.grinderPosition, 200, 33)) {
+    if (this.game.world.passingTrain.celebratePass(this.game.grinderPosition, 480, 38)) {
       this.sinceFreight = 0;
       this.gap = nextFreightGap(this.gap);
     }

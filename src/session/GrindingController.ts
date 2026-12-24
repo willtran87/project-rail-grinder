@@ -289,14 +289,15 @@ export class GrindingController {
     // Held for the welders at a broken rail: no moving until it's fixed
     if (g.events.weldTimer >= 0) g.grinderSpeed = 0;
     g.grinderPosition += g.grinderSpeed * dt;
-    // Clamp so entire consist stays on track (crew car at offset +67 is the longest)
+    // The whole consist stays inside its work limits (the boards at each end:
+    // world/WorkLimits.ts). The crew car at offset +67 is the furthest forward
     const maxPos = g.trackLength - 75;
     const minPos = 0;
     g.grinderPosition = Math.max(minPos, Math.min(maxPos, g.grinderPosition));
 
-    // Gradual slowdown near track ends (brake feel, not abrupt wall)
+    // Gradual slowdown near the limits (brake feel, not abrupt wall)
     // (only when heading toward that end: reversing away from it must work,
-    // or the grinder could never leave the end of the track)
+    // or the grinder could never leave it)
     const endProximity = g.grinderSpeed > 0 ? maxPos - g.grinderPosition
       : g.grinderSpeed < 0 ? g.grinderPosition - minPos : Infinity;
     if (endProximity < 20) {
@@ -313,12 +314,10 @@ export class GrindingController {
     g.grinder.group.position.set(0, 0, 0);
     g.grinder.group.quaternion.identity();
 
-    const clampDist = (d: number) => Math.max(0.1, Math.min(g.trackLength - 0.1, d));
-
     for (const car of g.grinder.cars) {
       const centerDist = g.grinderPosition + car.offset;
-      const frontBogie = g.track.getTrackPoint(clampDist(centerDist + car.halfLength));
-      const rearBogie = g.track.getTrackPoint(clampDist(centerDist - car.halfLength));
+      const frontBogie = g.track.getTrackPoint(centerDist + car.halfLength);
+      const rearBogie = g.track.getTrackPoint(centerDist - car.halfLength);
 
       car.group.position.lerpVectors(rearBogie.position, frontBogie.position, 0.5);
 
@@ -402,7 +401,7 @@ export class GrindingController {
     if (g.isGrinding && (this.cutDir > 0 ? g.grinderPosition >= g.trackLength - 75.05 : g.grinderPosition <= 0.05)) {
       g.isGrinding = false;
       this.grindLatched = false;
-      if (this.endLiftCooldown <= 0) g.floatingScore.show('END OF TRACK — STONES UP', '#ffcc55');
+      if (this.endLiftCooldown <= 0) g.floatingScore.show('END OF YOUR WORK LIMITS — STONES UP', '#ffcc55');
       this.endLiftCooldown = 4;
     }
     this.endLiftCooldown = Math.max(0, this.endLiftCooldown - dt);

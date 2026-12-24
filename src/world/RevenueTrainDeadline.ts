@@ -8,7 +8,9 @@
  *   2. Dispatch schedules a revenue train 2-4 minutes out (longer on easier
  *      contracts: see windowScale). A countdown appears and the train icon
  *      creeps along the track map toward the grinder.
- *   3. At 30s remaining, a locomotive horn sounds.
+ *   3. At 30s remaining, a locomotive horn sounds. At 20s the train itself
+ *      comes into sight down the line (on the next track), timed to reach
+ *      you at zero. With nothing cleared for it, it's held until then.
  *   4. When the train arrives: if the player cleared at least one section since
  *      the countdown began, good. If not, the train was delayed — that's a
  *      "missed window", and each one costs a star on the final report.
@@ -22,6 +24,7 @@ import type { AudioManager } from '../audio/AudioManager';
 const QUIET_PERIOD = 30;   // seconds between trains
 const MIN_WINDOW = 120;    // shortest countdown (s)
 const WINDOW_RANGE = 120;  // countdown is MIN_WINDOW + random(0..WINDOW_RANGE)
+const TRAIN_AT = 20;       // the train sets off toward you this many seconds before it's due
 const HORN_AT = 30;        // horn warning when this many seconds remain
 
 export interface DeadlineDeps {
@@ -30,6 +33,8 @@ export interface DeadlineDeps {
   audio: AudioManager;
   /** Audio can only play after the first user interaction */
   isAudioReady: () => boolean;
+  /** Send the train past, to arrive in this many seconds */
+  sendTrain: (seconds: number) => void;
 }
 
 export class RevenueTrainDeadline {
@@ -44,6 +49,7 @@ export class RevenueTrainDeadline {
   private timer = 0;        // counts up during quiet period, down during countdown
   private total = 0;        // length of the current countdown
   private warned = false;
+  private sent = false;     // this countdown's train is on its way
   private sectionsAtStart = 0;
 
   /** < 1: trains come sooner (heavy-traffic modifier) */
@@ -61,7 +67,7 @@ export class RevenueTrainDeadline {
    * @returns false if no train is coming
    */
   requestHold(seconds: number): boolean {
-    if (!this.active) return false;
+    if (!this.active || this.sent) return false; // (too late once it's in sight)
     this.timer += seconds;
     this.total += seconds;
     this.warned = false;
@@ -117,6 +123,7 @@ export class RevenueTrainDeadline {
         trackMap.setScheduledTrain(-1);
         this.timer = this.total;
         this.warned = false;
+        this.sent = false;
         this.sectionsAtStart = sectionsCompleted;
         this.showClock(); // (before the bar appears: it used to flash up as 0:00)
         this.bar.style.display = 'flex';
@@ -148,10 +155,16 @@ export class RevenueTrainDeadline {
       if (audioOn) audio.playTrainHorn();
     }
 
+    // ---- The train itself, in the distance (held back while there's nothing cleared for it) ----
+    const cleared = sectionsCompleted - this.sectionsAtStart;
+    if (!this.sent && (remaining <= 0 || (remaining < TRAIN_AT && cleared > 0))) {
+      this.sent = true;
+      this.deps.sendTrain(Math.max(remaining, cleared > 0 ? 8 : TRAIN_AT));
+    }
+
     // ---- Train arrives ----
     if (remaining <= 0) {
       this.cancel();
-      const cleared = sectionsCompleted - this.sectionsAtStart;
       if (cleared > 0) {
         floatingScore.show(`TRAIN THROUGH ON TIME — ${cleared} SECTION${cleared === 1 ? '' : 'S'} CLEARED FOR IT`, '#44ff44');
         if (audioOn) audio.playSegmentComplete();
