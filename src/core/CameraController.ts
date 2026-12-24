@@ -156,12 +156,10 @@ export class CameraController {
    * @param speed - the consist's speed (m/s): the chase view pulls back when fast
    */
   update(dt: number, track: RailTrack, grinderPosition: number, speed = 0): void {
-    const len = track.totalLength;
-    const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
     // How hard the line curves here (heading change over 20 m) → lean
-    const a = track.getTrackPoint(clamp(grinderPosition - 10)).forward;
+    const a = track.getTrackPoint(grinderPosition - 10).forward;
     const ax = a.x, az = a.z;
-    const b = track.getTrackPoint(clamp(grinderPosition + 10)).forward;
+    const b = track.getTrackPoint(grinderPosition + 10).forward;
     let turn = Math.atan2(b.x, b.z) - Math.atan2(ax, az);
     if (turn > Math.PI) turn -= Math.PI * 2;
     if (turn < -Math.PI) turn += Math.PI * 2;
@@ -171,16 +169,16 @@ export class CameraController {
     // Reduced motion (motionScale 0.3) makes it smaller still.
     this.flow += (this.flowTarget * this.motionScale - this.flow) * Math.min(1, dt * 0.7);
 
-    const tp =track.getTrackPoint(clamp(grinderPosition));
+    const tp =track.getTrackPoint(grinderPosition);
     const pos = this._pos;
     const look = this._look;
 
     if (this.replay > 0) {
       this.replay -= dt;
-      const shotPt = track.getTrackPoint(clamp(grinderPosition + 22));
+      const shotPt = track.getTrackPoint(grinderPosition + 22);
       pos.copy(shotPt.position).addScaledVector(shotPt.right, -3.2);
       pos.y += 0.7;
-      const lookPt = track.getTrackPoint(clamp(grinderPosition + 3));
+      const lookPt = track.getTrackPoint(grinderPosition + 3);
       look.copy(lookPt.position);
       look.y += 1.2;
       if (this.replayCut) { this.replayCut = false; this.smoothPos.copy(pos); this.smoothTarget.copy(look); }
@@ -203,31 +201,31 @@ export class CameraController {
         const back = this.pullBack;
         // In the groove: step in a little closer and lower (see setFlow)
         const fl = this.flow;
-        const camPt = track.getTrackPoint(clamp(grinderPosition + CHASE.behind - back * 6 + fl * 1.5));
+        const camPt = track.getTrackPoint(grinderPosition + CHASE.behind - back * 6 + fl * 1.5);
         const side = CHASE.side + back * 2 - fl * 2.5;
         pos.copy(camPt.position).addScaledVector(camPt.right, -side);
         pos.y += CHASE.height + back * 1.5 - fl * 0.3;
-        const lookPt = track.getTrackPoint(clamp(grinderPosition + CHASE.lookAhead + back * 6));
+        const lookPt = track.getTrackPoint(grinderPosition + CHASE.lookAhead + back * 6);
         look.copy(lookPt.position).addScaledVector(lookPt.right, CHASE.lookSide);
         look.y += CHASE.lookHeight;
         // Deep cutting or tunnel hill where the camera wants to be? Lift or step in.
-        this.keepClear(track, clamp, grinderPosition + CHASE.behind - back * 6 + fl * 1.5, -side, speed, pos);
+        this.keepClear(track, grinderPosition + CHASE.behind - back * 6 + fl * 1.5, -side, speed, pos);
         break;
       }
       case 'side':
         // Square-on from beside the track, low enough to see under the decks
         // (centred between two grinding cars, so two carriages are in view)
         {
-          const sidePt = track.getTrackPoint(clamp(grinderPosition + 6));
+          const sidePt = track.getTrackPoint(grinderPosition + 6);
           pos.copy(sidePt.position).addScaledVector(sidePt.right, 13);
           pos.y += 2.2;
           look.copy(sidePt.position);
           look.y += 1.2;
-          this.keepClear(track, clamp, grinderPosition + 6, 13, speed, pos);
+          this.keepClear(track, grinderPosition + 6, 13, speed, pos);
         }
         break;
       case 'cab': {
-        const ahead = track.getTrackPoint(clamp(grinderPosition + 15));
+        const ahead = track.getTrackPoint(grinderPosition + 15);
         pos.copy(tp.position).addScaledVector(tp.forward, -7);
         pos.y += 4.3; // just over the grinding cars' roofs (3.35 m) and roof gear
         look.copy(ahead.position);
@@ -239,7 +237,7 @@ export class CameraController {
         // the track ahead. Not straight down from 25 m any more: from that high
         // you saw mostly dark ground at night. This sits lower and further
         // out, so the cars, sparks, glow pools and lit rails fill the frame.
-        const ahead = track.getTrackPoint(clamp(grinderPosition + 22));
+        const ahead = track.getTrackPoint(grinderPosition + 22);
         pos.copy(tp.position)
           .addScaledVector(tp.forward, -24)
           .addScaledVector(tp.right, -15);
@@ -249,7 +247,7 @@ export class CameraController {
         break;
       }
       case 'director':
-        if (this.directorShot(dt, track, grinderPosition, clamp, pos, look)) {
+        if (this.directorShot(dt, track, grinderPosition, pos, look)) {
           // a cut: jump there instead of gliding
           this.smoothPos.copy(pos);
           this.smoothTarget.copy(look);
@@ -259,10 +257,10 @@ export class CameraController {
         // Down by the right-hand rail, just outside the car, looking back
         // along the stones of the middle grinding car's front carriage
         // (they sit 0.9 .. 3.3 m ahead of its centre) — sparks fly toward you.
-        const grindPt = track.getTrackPoint(clamp(grinderPosition + 4.0));
+        const grindPt = track.getTrackPoint(grinderPosition + 4.0);
         pos.copy(grindPt.position).addScaledVector(grindPt.right, 2.5);
         pos.y += 0.65;
-        const stonePt = track.getTrackPoint(clamp(grinderPosition + 0.6));
+        const stonePt = track.getTrackPoint(grinderPosition + 0.6);
         look.copy(stonePt.position).addScaledVector(stonePt.right, 0.7);
         look.y += 0.3;
         break;
@@ -300,7 +298,7 @@ export class CameraController {
    * the camera moves aside BEFORE the grinder carries it into a hillside.
    * The usual smoothing (the lerp in update) makes every move a glide.
    */
-  private keepClear(track: RailTrack, clamp: (d: number) => number, d: number, lateral: number,
+  private keepClear(track: RailTrack, d: number, lateral: number,
                     speed: number, pos: THREE.Vector3): void {
     const solid = this.solidHeightAt;
     if (!solid) return;
@@ -311,7 +309,7 @@ export class CameraController {
     const needAt = (s: number): number => {
       let top = -Infinity;
       for (const dd of [-3, 0, ahead]) {
-        const p = track.getTrackPoint(clamp(d + dd));
+        const p = track.getTrackPoint(d + dd);
         top = Math.max(top, solid(p.position.x + dir * p.right.x * s, p.position.z + dir * p.right.z * s));
       }
       return top + CHASE_CLEAR.CLEARANCE;
@@ -321,7 +319,7 @@ export class CameraController {
     if (need - pos.y <= CHASE_CLEAR.MAX_LIFT) { pos.y = need; return; }
     // Step in toward the track (same height above the rail). getTrackPoint
     // hands out recycled objects, so copy what we need out of it first.
-    const camPt = track.getTrackPoint(clamp(d));
+    const camPt = track.getTrackPoint(d);
     const cx = camPt.position.x, cy = camPt.position.y, cz = camPt.position.z;
     const rx = camPt.right.x * dir, ry = camPt.right.y * dir, rz = camPt.right.z * dir;
     // On a banked curve "right" tilts, so a spot further out sits lower (or
@@ -381,7 +379,7 @@ export class CameraController {
   private shotSide = 1;
 
   /** @returns true on the frame of a cut */
-  private directorShot(dt: number, track: RailTrack, g: number, clamp: (d: number) => number,
+  private directorShot(dt: number, track: RailTrack, g: number,
     pos: THREE.Vector3, look: THREE.Vector3): boolean {
     this.shotTimer -= dt;
     let cut = false;
@@ -393,14 +391,14 @@ export class CameraController {
       cut = true;
     }
     const t = 1 - this.shotTimer / SHOT_SECONDS; // 0..1 through the shot
-    const tp = track.getTrackPoint(clamp(g));
+    const tp = track.getTrackPoint(g);
     switch (SHOTS[this.shotIndex]) {
       case 'trackside': {
         // low, standing by the track ahead; the consist rolls past
-        const a = track.getTrackPoint(clamp(this.shotAnchor));
+        const a = track.getTrackPoint(this.shotAnchor);
         pos.copy(a.position).addScaledVector(a.right, this.shotSide * 5.5);
         pos.y += 0.9;
-        const f = track.getTrackPoint(clamp(g + 30));
+        const f = track.getTrackPoint(g + 30);
         look.copy(f.position);
         look.y += 1.6;
         break;
@@ -416,7 +414,7 @@ export class CameraController {
       }
       case 'wheels': {
         // down at the stones, sliding along the consist
-        const w = track.getTrackPoint(clamp(g + 2 + t * 18));
+        const w = track.getTrackPoint(g + 2 + t * 18);
         pos.copy(w.position).addScaledVector(w.right, this.shotSide * 2.2);
         pos.y += 0.45;
         look.copy(w.position).addScaledVector(w.forward, -6);
@@ -425,7 +423,7 @@ export class CameraController {
       }
       case 'flyby': {
         // sweep along the side, overtaking the consist
-        const w = track.getTrackPoint(clamp(g - 40 + t * 120));
+        const w = track.getTrackPoint(g - 40 + t * 120);
         pos.copy(w.position).addScaledVector(w.right, this.shotSide * 9);
         pos.y += 3.5;
         look.copy(tp.position);
@@ -434,10 +432,10 @@ export class CameraController {
       }
       case 'high': {
         // the long view: rising up behind the consist
-        const b = track.getTrackPoint(clamp(g - 60));
+        const b = track.getTrackPoint(g - 60);
         pos.copy(b.position).addScaledVector(b.right, this.shotSide * 12);
         pos.y += 10 + t * 25;
-        const f = track.getTrackPoint(clamp(g + 40));
+        const f = track.getTrackPoint(g + 40);
         look.copy(f.position);
         break;
       }
@@ -450,14 +448,12 @@ export class CameraController {
    * restored line is in view. t: 0..1 through the shot.
    */
   updateVista(track: RailTrack, fromDist: number, consistDist: number, t: number): void {
-    const len = track.totalLength;
-    const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
     const e = t * t * (3 - 2 * t); // ease in-out
     if (t < this.vistaT) { this.vistaFrom.copy(this.camera.position); this.vistaLookFrom.copy(this.smoothTarget); }
     this.vistaT = t;
-    const c = track.getTrackPoint(clamp(consistDist));
+    const c = track.getTrackPoint(consistDist);
     // Look back down the line just ground (but not so far the fog hides it)
-    const back = track.getTrackPoint(clamp(Math.max(fromDist, consistDist - 90)));
+    const back = track.getTrackPoint(Math.max(fromDist, consistDist - 90));
     this._pos.copy(c.position).addScaledVector(c.forward, 14 + e * 22).addScaledVector(c.right, -6 - e * 18);
     this._pos.y += 3 + e * 24;
     this._look.copy(c.position).lerp(back.position, e * 0.8);
@@ -499,17 +495,15 @@ export class CameraController {
    * so the circle went straight through the cars.)
    */
   updateInspection(dt: number, track: RailTrack, grinderPosition: number, progress: number, speed: number): void {
-    const len = track.totalLength;
-    const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
     const [along, side, height, lookAlong, lookHeight] = inspectPathAt(progress);
     const d = grinderPosition + along;
-    const at = track.getTrackPoint(clamp(d));
+    const at = track.getTrackPoint(d);
     this._pos.copy(at.position).addScaledVector(at.right, side);
     this._pos.y = at.position.y + height;
-    this.keepClear(track, clamp, d, side, speed, this._pos);
+    this.keepClear(track, d, side, speed, this._pos);
     // Ease sideways and up / down only (easing all of it would leave the
     // camera metres behind at this speed)
-    const tp = track.getTrackPoint(clamp(d));
+    const tp = track.getTrackPoint(d);
     const off = this._look.subVectors(this._pos, tp.position);
     const wantSide = off.x * tp.right.x + off.z * tp.right.z, wantHeight = off.y;
     if (Number.isNaN(this.inspectSide)) { this.inspectSide = wantSide; this.inspectHeight = wantHeight; }
@@ -519,7 +513,7 @@ export class CameraController {
     this.camera.position.copy(tp.position).addScaledVector(tp.right, this.inspectSide);
     this.camera.position.y = tp.position.y + this.inspectHeight;
 
-    const look = track.getTrackPoint(clamp(grinderPosition + lookAlong));
+    const look = track.getTrackPoint(grinderPosition + lookAlong);
     this._look.copy(look.position);
     this._look.y += lookHeight;
     this.camera.lookAt(this._look);

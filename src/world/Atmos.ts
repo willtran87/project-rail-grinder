@@ -213,7 +213,7 @@ export class Atmos {
         if (n < 1 && Math.random() > n) break;
         n--;
         const d = carDists[Math.floor(Math.random() * carDists.length)] + (Math.random() - 0.5) * 16;
-        const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(this.track.totalLength - 0.1, d)));
+        const tp = this.track.getTrackPoint(d);
         const side = Math.random() < 0.5 ? -1 : 1;
         const i = this.dripNext;
         this.dripNext = (this.dripNext + 1) % DRIPS;

@@ -31,6 +31,7 @@ import type { RailTrack } from '../rail/RailTrack';
 import type { Region } from '../types/rail';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
 import { valueNoise, worldGround } from './Terrain';
+import { AcrossLine } from './acrossLine';
 
 /** The adjacent (freight) track runs this far to the right (PassingTrain) */
 const ADJACENT = 5;
@@ -55,6 +56,11 @@ const REGION_STRUCTURES: Record<Region, StructureKind[]> = {
   appalachia: ['tunnel', 'girder'],
 };
 
+/** A river: its course, half its width, and how far it runs either side of the track (m) */
+export interface River { line: AcrossLine; half: number; from: number; to: number }
+/** Rivers run this far each way (m): past the last of the ground */
+const RIVER_REACH = 1600;
+
 const LENGTHS: Record<StructureKind, number> = { truss: 36, girder: 22, tunnel: 64 };
 
 /**
@@ -63,13 +69,15 @@ const LENGTHS: Record<StructureKind, number> = { truss: 36, girder: 22, tunnel: 
  * @param blocked - is this track distance unsuitable (crossing, landmark)?
  */
 export function planStructures(region: Region, sectionStart: number, sectionEnd: number, seed: number,
-                               blocked: (d: number) => boolean): Structure[] {
+                               blocked: (d: number) => boolean,
+                               riverBlocked: (from: number, to: number) => boolean = () => false): Structure[] {
   let s = seed >>> 0 || 1;
   const rand = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
   const out: Structure[] = [];
   for (const kind of REGION_STRUCTURES[region]) {
     const len = LENGTHS[kind];
-    for (let tries = 0; tries < 12; tries++) {
+    // (plenty of tries: a bridge brings a river, which needs a way through the landmarks)
+    for (let tries = 0; tries < 60; tries++) {
       // keep the first 40 m and last 30 m free (start of the job, run-out)
       const from = sectionStart + 40 + rand() * Math.max(0, sectionEnd - sectionStart - 70 - len);
       const to = from + len;
@@ -77,7 +85,7 @@ export function planStructures(region: Region, sectionStart: number, sectionEnd:
       if (out.some((o) => from < o.to + 40 && to > o.from - 40)) continue;
       let clear = true;
       for (let d = from - 15; d <= to + 15; d += 4) if (blocked(d)) { clear = false; break; }
-      if (!clear) continue;
+      if (!clear || (kind !== 'tunnel' && riverBlocked(from, to))) continue;
       out.push({ kind, from, to });
       break;
     }
@@ -224,14 +232,17 @@ export class Structures {
   private mat = createVertexPbrMaterial();
   /** River surfaces (left out of the bake: their own glossy material) */
   private water: THREE.Mesh[] = [];
+  /** The rivers under the bridges, from horizon to horizon */
+  private rivers: River[] = [];
   /** Tunnel hills: they borrow the ground's material, which we must not dispose */
   private hills: THREE.Mesh[] = [];
   private tunnelLines: TunnelLine[] = [];
 
-  constructor(private track: RailTrack, private region: Region, seed: number, blocked: (d: number) => boolean) {
+  constructor(private track: RailTrack, private region: Region, seed: number, blocked: (d: number) => boolean,
+              inTheWay: (river: River) => boolean = () => false) {
     const start = track.sectionOffset;
     const end = start + track.sectionCount * 20;
-    this.list = planStructures(region, start, end, seed, blocked);
+    this.list = planStructures(region, start, end, seed, blocked, (from, to) => !this.findCourse(from, to, inTheWay));
     let n = 0;
     for (const st of this.list) {
       const g = new THREE.Group();
@@ -374,7 +385,7 @@ export class Structures {
       const r = (st.to - st.from) / 2 + 30;
       if (dx * dx + dz * dz < r * r) return true;
     }
-    return false;
+    return this.riverEdge(x, z) < 3;
   }
 
   /** Is this track distance inside a tunnel (0..1, 1 = well inside)? */
@@ -440,6 +451,78 @@ export class Structures {
     return new THREE.Vector3().copy(tp.position).addScaledVector(tp.right, x).setY(tp.position.y + y);
   }
 
+  /** Which way each bridge's river bends (its `phase`), by where the bridge starts */
+  private courses = new Map<number, number>();
+
+  /** Find a course for the river under a bridge that misses every landmark (false = there isn't one) */
+  private findCourse(from: number, to: number, inTheWay: (river: River) => boolean): boolean {
+    const first = (from * 0.137) % 1; // (so that no two rivers look the same)
+    for (let k = 0; k < 8; k++) {
+      const phase = (first + k / 8) % 1;
+      if (inTheWay(this.riverUnder(from, to, phase))) continue;
+      this.courses.set(from, phase);
+      return true;
+    }
+    return false;
+  }
+
+  /** The river that a bridge between these distances crosses */
+  private riverUnder(from: number, to: number, phase: number): River {
+    const mid = (from + to) / 2;
+    const tp = this.track.getTrackPoint(mid);
+    return {
+      line: new AcrossLine({
+        x: tp.position.x, z: tp.position.z, rightX: tp.right.x, rightZ: tp.right.z,
+        straight: 30, wander: 16, phase,
+      }),
+      half: (to - from - 8) / 2,
+      from: this.region === 'coast' ? -80 : -RIVER_REACH, to: RIVER_REACH,
+    };
+  }
+
+  /**
+   * A flat ribbon that follows a river, from `a` to `b` metres along the track
+   * from its middle.
+   */
+  private riverStrip(river: River, a: number, b: number): THREE.BufferGeometry {
+    const pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = [];
+    let n = 0;
+    for (let out = river.from; ; out += Math.abs(out) < 200 ? 10 : 25) {
+      out = Math.min(out, river.to);
+      const p = river.line.pointAt(out);
+      const p2 = river.line.pointAt(out + 1), p1 = river.line.pointAt(out - 1);
+      // At right angles to the way the river runs here, pointing up the line (+z)
+      const l = Math.hypot(p2.x - p1.x, p2.z - p1.z) || 1;
+      let nx = -(p2.z - p1.z) / l, nz = (p2.x - p1.x) / l;
+      if (nz < 0) { nx = -nx; nz = -nz; }
+      for (const w of [a, b]) { pos.push(p.x + nx * w, 0, p.z + nz * w); nor.push(0, 1, 0); uv.push(w, out); }
+      if (n > 0) {
+        const k = n * 2;
+        // (wound to face up, whichever way world x runs)
+        if (p2.x > p1.x) idx.push(k - 2, k - 1, k, k - 1, k + 1, k); else idx.push(k - 2, k, k - 1, k - 1, k, k + 1);
+      }
+      n++;
+      if (out >= river.to) break;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  /** Metres from (x, z) to the nearest river's edge (negative = in the water, Infinity = no river) */
+  riverEdge(x: number, z: number): number {
+    let best = Infinity;
+    for (const r of this.rivers) {
+      const out = r.line.outAt(x);
+      if (out < r.from || out > r.to) continue;
+      best = Math.min(best, r.line.distanceTo(x, z) - r.half);
+    }
+    return best;
+  }
+
   private buildBridge(g: THREE.Group, st: Structure): void {
     const truss = st.kind === 'truss';
     const steel = truss ? 0x5a2a22 : 0x3c4148;
@@ -447,20 +530,21 @@ export class Structures {
     const mid = (st.from + st.to) / 2;
     // The river: water across the line, with muddy banks
     const tp = this.track.getTrackPoint(mid);
-    const riverW = len - 8;
-    const heading = Math.atan2(tp.forward.x, tp.forward.z);
-    const flat = (w: number, l: number) => new THREE.PlaneGeometry(w, l).rotateX(-Math.PI / 2); // w across, l along
-    const water = new THREE.Mesh(flat(160, riverW),
+    // It runs on across the country both ways (the ground dips to hold it: see
+    // Terrain's `river`). On the coast it reaches the sea just to the left.
+    const river = this.riverUnder(st.from, st.to, this.courses.get(st.from) ?? 0);
+    const half = river.half;
+    this.rivers.push(river);
+    const water = new THREE.Mesh(this.riverStrip(river, -half - 1, half + 1),
       new THREE.MeshStandardMaterial({ color: 0x2c4a5a, roughness: 0.15, metalness: 0.2, emissive: 0x0a1a22 }));
-    water.rotation.y = heading;
-    water.position.copy(tp.position).setY(-0.56);
+    water.position.y = -0.62;
     water.receiveShadow = true;
     this.group.add(water); // (kept apart from the bake: its own glossy material)
     this.water.push(water);
     for (const side of [-1, 1]) {
-      const bank = new THREE.Mesh(flat(160, 3), new THREE.MeshLambertMaterial({ color: 0x5a4a34 }));
-      bank.rotation.y = heading;
-      bank.position.copy(tp.position).addScaledVector(tp.forward, side * (riverW / 2 + 1.2)).setY(-0.57);
+      const edge = side * (half + 1.2);
+      const bank = new THREE.Mesh(this.riverStrip(river, edge - 1.5, edge + 1.5), new THREE.MeshLambertMaterial({ color: 0x5a4a34 }));
+      bank.position.y = -0.57;
       this.group.add(bank);
     }
     // Abutments (concrete) at each end, piers in the river

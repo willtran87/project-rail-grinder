@@ -37,6 +37,9 @@ const LOOKS: Record<Region, RangeLook> = {
   city:       { forest: 0x7a9068, rock: 0x8c8c8a, snow: 0xffffff, haze: 0xb0b8c0, treeLine: 0.6,  snowLine: 9 },
 };
 
+/** How much further the ranges go than the 520 m past each end that they always had (m) */
+const PAST_ENDS = 700;
+
 /** Layers from nearest to furthest: distance from the track (m), height share, haze */
 const LAYERS = [
   { dist: 125, height: 0.42, haze: 0.0, step: 9 },
@@ -106,10 +109,13 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
       const seed = o.seed + li * 31 + (side > 0 ? 7 : 0);
       const H = maxH * layer.height;
       const z0 = o.zStart - 520, z1 = o.zEnd + 520;
-      const ringCount = Math.ceil((z1 - z0) / layer.step) + 1;
+      // The ranges run on past the ends of the job, like the railway does
+      // (numbered so that the ones beside the job keep their shapes)
+      const extra = Math.ceil(PAST_ENDS / layer.step);
+      const ringCount = Math.ceil((z1 - z0) / layer.step) + 1 + extra * 2;
       // Vertex grid for this ridge: ringCount × 5, then triangles between rings
       const grid: THREE.Vector3[][] = [];
-      for (let r = 0; r < ringCount; r++) {
+      for (let r = -extra; r < ringCount - extra; r++) {
         const z = z0 + r * layer.step;
         const crest = H * (0.3 + 0.7 * ridged(z / (95 + li * 30), seed)) + H * 0.12 * (noise1(z / 23, seed + 9) - 0.5);
         const wander = (noise1(z / 160, seed + 3) - 0.5) * 70; // the ridge weaves nearer and further
@@ -119,7 +125,7 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
           const lat = layer.dist + wander + ACROSS[k] * Math.max(40, crest * 1.2) + jitter * 14;
           const y = UP[k] * crest + (k === 2 ? 0 : jitter * crest * 0.18) - 4;
           // Follow the track loosely (far ridges hardly at all)
-          const cx = o.centre(Math.max(o.zStart, Math.min(o.zEnd, z))) * (1 - li * 0.2);
+          const cx = o.centre(z) * (1 - li * 0.2);
           ring.push(new THREE.Vector3(cx + side * o.rightSign * lat, y, z));
         }
         grid.push(ring);
@@ -140,7 +146,7 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
           // Colour each triangle by its highest corner (peaks get the snow)
           const tri = (p: THREE.Vector3, q: THREE.Vector3, s: THREE.Vector3) => {
             const top = p.y > q.y ? (p.y > s.y ? p : s) : (q.y > s.y ? q : s);
-            const tc = colourAt(top, k, r).clone();
+            const tc = colourAt(top, k, r - extra).clone();
             // Face the outside of the ridge toward the track (front faces)
             const flip = side * o.rightSign > 0;
             if (flip) { push(p, tc); push(s, tc); push(q, tc); } else { push(p, tc); push(q, tc); push(s, tc); }

@@ -18,7 +18,7 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { RailTrack } from '../rail/RailTrack';
+import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 
 /** Distance between poles (m) */
 const POLE_SPACING = 32;
@@ -29,6 +29,9 @@ const POLE_HEIGHT = 8.2;
 const FENCE_LEFT = -19.5;
 const FENCE_RIGHT = 26.5;
 const FENCE_POST_SPACING = 4;
+/** Past the ends of the job: the pole line goes on to the haze, fences as far as you'd notice them (m) */
+const POLES_ON = RUN_ON - 20;
+const FENCES_ON = 300;
 
 export interface LinesideOptions {
   /** Ground height at a world position */
@@ -39,6 +42,8 @@ export interface LinesideOptions {
   clearSide?: -1 | 1;
   /** Seeded 0..1 random numbers */
   random: () => number;
+  /** The same for the line past the ends of the job (its own numbers, so the job's scenery never changes with it) */
+  farRandom: () => number;
 }
 
 /** Give every vertex of a geometry one colour (so differently coloured parts can share a material) */
@@ -128,23 +133,32 @@ export class Lineside {
       ...INSULATORS_LOW.map((x) => new THREE.Vector3(x, POLE_HEIGHT - 0.82, 0)),
     ];
     let prev: THREE.Vector3[] | null = null;
-    for (let d = 6; d < len - 2; d += POLE_SPACING) {
-      const dd = Math.min(len - 1, d + (o.random() - 0.5) * 2);
-      const tp = track.getTrackPoint(dd);
-      p.copy(tp.position).addScaledVector(tp.right, side * (POLE_LATERAL + (o.random() - 0.5) * 0.6));
-      if (o.skip(p.x, p.z)) { prev = null; continue; } // a gap in the line (crossing, bridge, landmark)
+    /** Stand a pole at distance d and hang wires from it to the one before */
+    const pole = (d: number, random: () => number, wirePieces: number) => {
+      const tp = track.getTrackPoint(d + (random() - 0.5) * 2);
+      p.copy(tp.position).addScaledVector(tp.right, side * (POLE_LATERAL + (random() - 0.5) * 0.6));
+      if (o.skip(p.x, p.z)) { prev = null; return; } // a gap in the line (crossing, bridge, landmark)
       p.y = o.ground(p.x, p.z) - 0.15;
       // Line the arms up across the track, with a slight random lean (old poles never stand straight)
-      e.set((o.random() - 0.5) * 0.05, Math.atan2(tp.forward.x, tp.forward.z), (o.random() - 0.5) * 0.06, 'YXZ');
+      e.set((random() - 0.5) * 0.05, Math.atan2(tp.forward.x, tp.forward.z), (random() - 0.5) * 0.06, 'YXZ');
       q.setFromEuler(e);
-      const s = 0.92 + o.random() * 0.14;
+      const s = 0.92 + random() * 0.14;
       m.compose(p, q, one.set(1, s, 1));
       matrices.push(m.clone());
       const pts = attach.map((a) => a.clone().applyMatrix4(m));
       if (prev) {
-        for (let w = 0; w < pts.length; w++) Lineside.sagWire(wire, prev[w], pts[w], 0.45 + (w % 3) * 0.06, 8);
+        for (let w = 0; w < pts.length; w++) Lineside.sagWire(wire, prev[w], pts[w], 0.45 + (w % 3) * 0.06, wirePieces);
       }
       prev = pts;
+    };
+    let d = 6;
+    for (; d < len - 2; d += POLE_SPACING) pole(d, o.random, 8);
+    // On past the far end, then back from the first pole past the start
+    for (; d < len + POLES_ON; d += POLE_SPACING) pole(d, o.farRandom, d < len + 150 ? 8 : 3);
+    prev = null;
+    for (d = 6; d > -POLES_ON; d -= POLE_SPACING) {
+      if (d < 6) pole(d, o.farRandom, d > -150 ? 8 : 3);
+      else if (matrices.length) prev = attach.map((a) => a.clone().applyMatrix4(matrices[0])); // hang on to the job's first pole
     }
     if (!matrices.length) return;
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -170,29 +184,42 @@ export class Lineside {
       const side = lateral < 0 ? -1 : 1;
       if (o.clearSide === side) continue; // no fence on the beach
       // Fences run in long stretches with gaps between (fields, gates)
-      let run = o.random() < 0.7;
-      let runLeft = 60 + o.random() * 200;
+      let random = o.random;
+      let run = false;
+      let runLeft = 0;
       let prev: THREE.Vector3 | null = null;
-      for (let d = 0; d < len; d += FENCE_POST_SPACING) {
+      const post = (d: number) => {
         runLeft -= FENCE_POST_SPACING;
-        if (runLeft <= 0) { run = !run; runLeft = run ? 80 + o.random() * 220 : 20 + o.random() * 60; prev = null; }
-        if (!run) continue;
+        if (runLeft <= 0) { run = !run; runLeft = run ? 80 + random() * 220 : 20 + random() * 60; prev = null; }
+        if (!run) return;
         const tp = track.getTrackPoint(d);
         const p = tp.position.clone().addScaledVector(tp.right, lateral);
-        if (o.skip(p.x, p.z)) { prev = null; continue; }
+        if (o.skip(p.x, p.z)) { prev = null; return; }
         p.y = o.ground(p.x, p.z) - 0.1;
-        q.setFromAxisAngle(up, Math.atan2(tp.forward.x, tp.forward.z) + (o.random() - 0.5) * 0.2);
+        q.setFromAxisAngle(up, Math.atan2(tp.forward.x, tp.forward.z) + (random() - 0.5) * 0.2);
         m.compose(p, q, one);
         matrices.push(m.clone());
         if (prev) {
           for (const h of strands) {
-            const a = prev.clone(); a.y += h;
+            const a = (prev as THREE.Vector3).clone(); a.y += h;
             const b = p.clone(); b.y += h;
             Lineside.sagWire(wire, a, b, 0.04, 1);
           }
         }
         prev = p;
-      }
+      };
+      run = random() < 0.7;
+      runLeft = 60 + random() * 200;
+      const startsFenced = run;
+      let d = 0;
+      for (; d < len; d += FENCE_POST_SPACING) post(d);
+      // ...and on past the far end, then back past the start
+      random = o.farRandom;
+      for (; d < len + FENCES_ON; d += FENCE_POST_SPACING) post(d);
+      run = startsFenced;
+      runLeft = 60 + random() * 200;
+      prev = null;
+      for (d = 0; d > -FENCES_ON; d -= FENCE_POST_SPACING) post(d);
     }
     if (!matrices.length) return;
     const posts = new THREE.InstancedMesh(postGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true }), matrices.length);

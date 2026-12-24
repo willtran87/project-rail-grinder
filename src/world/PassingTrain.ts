@@ -1,15 +1,39 @@
 /**
- * PassingTrain - Freight train on an adjacent parallel track.
+ * PassingTrain - Freight trains on the parallel track next to yours.
  * Includes a visible second set of rails with ballast shoulder.
+ *
+ * Trains run in both directions. They come out of the haze far down the line
+ * and leave into it again: the line goes on past the job (RUN_ON in
+ * RailTrack), so nobody ever sees one appear or vanish. Three kinds:
+ *   ordinary     every minute or two, on its own
+ *   revenue      the one on the countdown (see RevenueTrainDeadline): comes
+ *                toward you, timed to reach you as the clock hits zero
+ *   celebration  overtakes at full track speed after good work
  */
 
 import * as THREE from 'three';
-import type { RailTrack } from '../rail/RailTrack';
+import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 import { createBallastGeometry, createBallastMaterial } from './trackBed';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
 
 const ADJACENT_OFFSET = 5; // meters to the side
 const GAUGE_HALF = 0.8;
+
+/** From the middle of the locomotive to its nose, and to the tail of the last car (m) */
+const NOSE = 9;
+const TAIL = 103;
+/** A train starts, and is finished, this far from the grinder (m): deep in the haze */
+const OUT_OF_SIGHT = 580;
+/** The work zone around the grinder: this far behind and ahead of it (m) */
+const ZONE_BEHIND = 80;
+const ZONE_AHEAD = 100;
+/** Ties are drawn this far past the ends of the job (m) */
+const TIES_OUT = 260;
+/** Keep the line clear for a revenue train due within this time (s) */
+const CLEAR_FOR_REVENUE = 85;
+
+/** Where a train is: its ends as distances along the track, and which way it runs */
+export interface TrainSpan { front: number; rear: number; speed: number; dir: 1 | -1 }
 
 /** Trains on the next track pass the work crew at restricted speed (~25 mph) */
 export const WORK_ZONE_SPEED = 11;   // m/s
@@ -35,6 +59,25 @@ export function freightAllowedSpeed(
   return Math.min(cruise, Math.sqrt(WORK_ZONE_SPEED ** 2 + 2 * FREIGHT_BRAKE * room));
 }
 
+/** Add a part to a car, its middle `y` metres up and `z` metres forward. (`add` returns the car, not the part) */
+function addPart(car: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, y: number, z = 0): void {
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(0, y, z);
+  car.add(mesh);
+}
+
+/**
+ * How far from the work zone a train must start to reach its edge in
+ * `seconds`, braking on the way in like freightAllowedSpeed says.
+ */
+export function approachDistance(seconds: number, cruise: number): number {
+  const dt = 0.05;
+  let room = 0;
+  // (played backwards from the edge of the zone)
+  for (let t = 0; t < seconds; t += dt) room += Math.min(cruise, Math.sqrt(WORK_ZONE_SPEED ** 2 + 2 * FREIGHT_BRAKE * room)) * dt;
+  return room;
+}
+
 export class PassingTrain {
   readonly group: THREE.Group;
   readonly adjacentTrack: THREE.Group;
@@ -47,7 +90,10 @@ export class PassingTrain {
   private _wu = new THREE.Vector3(0, 1, 0);
 
   private active = false;
+  /** Middle of the locomotive (distance along the track) */
   private position = -100;
+  /** Which way it runs: 1 = the way the job goes, -1 = toward you */
+  private dir: 1 | -1 = 1;
   private speed = 25;
   /** Normal line speed for this pass (it slows below this near the work crew) */
   private cruiseSpeed = 25;
@@ -82,7 +128,7 @@ export class PassingTrain {
       for (const tz of [-off, off]) {
         for (const s of [-1, 1]) {
           const w = new THREE.Mesh(wheelGeo, wheelMat);
-          w.rotation.x = Math.PI / 2; w.position.set(s * GAUGE_HALF, 0.45, tz); g.add(w);
+          w.rotation.z = Math.PI / 2; w.position.set(s * GAUGE_HALF, 0.45, tz); g.add(w); // (axle across the track)
         }
         const uf = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 1.4), frameMat);
         uf.position.set(0, 0.32, tz); g.add(uf);
@@ -109,7 +155,7 @@ export class PassingTrain {
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xffcc00, metalness: 0.15, roughness: 0.5 });
     const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.05, 0.15, 18.05), stripeMat);
     stripe.position.y = 1.5; loco.add(stripe);
-    loco.add(new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.15, 18), frameMat)).position.y = 0.6;
+    addPart(loco, new THREE.BoxGeometry(2.6, 0.15, 18), frameMat, 0.6);
     addWheels(loco, 18);
     addCar(loco, 0, 9);
     // Headlight on the ground: a soft pool of light ahead of the locomotive.
@@ -125,8 +171,9 @@ export class PassingTrain {
       const mat = new THREE.MeshStandardMaterial({ color: colors[i], metalness: 0.15, roughness: 0.55 });
       const body = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.8, 10), mat);
       body.position.y = 2.1; body.castShadow = true; car.add(body);
-      car.add(new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 10), frameMat)).position.y = 0.6;
+      addPart(car, new THREE.BoxGeometry(2.6, 0.12, 10), frameMat, 0.6);
       addWheels(car, 10);
+      addPart(car, new THREE.BoxGeometry(0.25, 0.25, 2.2), frameMat, 0.75, 6); // coupler to the car in front
       addCar(car, -(14 + i * 12), 5);
     }
   }
@@ -143,15 +190,19 @@ export class PassingTrain {
    * Where the train is right now, as distances along the track
    * (null when no train is passing). Level crossings use this.
    */
-  span(): { front: number; rear: number; speed: number } | null {
+  span(): TrainSpan | null {
     if (!this.active) return null;
     // (one reused object: this is asked every frame)
-    this._span.front = this.position + 9;
-    this._span.rear = this.position - 103;
+    this._span.front = this.position + this.dir * NOSE;
+    this._span.rear = this.position - this.dir * TAIL;
     this._span.speed = this.speed;
+    this._span.dir = this.dir;
     return this._span;
   }
-  private _span = { front: 0, rear: 0, speed: 0 };
+  private _span: TrainSpan = { front: 0, rear: 0, speed: 0, dir: 1 };
+
+  /** Seconds until the revenue train on the countdown arrives (null: none). Set by Game each frame */
+  revenueIn: number | null = null;
 
   /**
    * A soft oval of light on the ground ahead of the locomotive, drawn with
@@ -197,34 +248,33 @@ export class PassingTrain {
   update(dt: number, grinderDist: number, darkness = 0): void {
     if (!this.active) {
       this.timer += dt;
-      if (this.timer >= this.nextEventIn) this.startPass(grinderDist);
+      // (an ordinary train waits if the revenue train needs the line soon)
+      const clear = this.revenueIn === null || this.revenueIn > CLEAR_FOR_REVENUE;
+      if (this.timer >= this.nextEventIn && clear) this.startPass(grinderDist, Math.random() < 0.5 ? 1 : -1);
       return;
     }
 
     // Slow down past the work crew, speed back up afterwards (a celebration
     // run doesn't: the line is fixed, so it's allowed full track speed)
-    const allowed = this.fullSpeed ? this.cruiseSpeed : freightAllowedSpeed(
-      this.position + 9, this.position - 103, grinderDist - 80, grinderDist + 100, this.cruiseSpeed);
+    const allowed = this.fullSpeed ? this.cruiseSpeed : this.allowedSpeed(grinderDist);
     this.speed = this.speed > allowed
       ? Math.max(allowed, this.speed - FREIGHT_BRAKE * 1.4 * dt)
       : Math.min(allowed, this.speed + FREIGHT_ACCEL * dt);
-    this.position += this.speed * dt;
+    const dir = this.dir;
+    this.position += dir * this.speed * dt;
 
     // Position each car independently using front/rear bogie positions
     if (this.track) {
       this.group.position.set(0, 0, 0);
       this.group.quaternion.identity();
 
-      const clamp = (d: number) => Math.max(0.1, Math.min(this.totalLength - 0.1, d));
-
       for (const car of this.cars) {
-        // Cars beyond either end of the track are hidden (otherwise they'd all
-        // be clamped to the track end and pile up in one spot)
-        const centre = this.position + car.offset;
-        car.group.visible = centre - car.halfLen > 0 && centre + car.halfLen < this.totalLength;
+        // (cars past the end of the line, deep in the haze, are hidden)
+        const centre = this.position + dir * car.offset;
+        car.group.visible = centre - car.halfLen > -RUN_ON && centre + car.halfLen < this.totalLength + RUN_ON;
         if (!car.group.visible) continue;
-        const frontPt = this.track.getTrackPoint(clamp(this.position + car.offset + car.halfLen));
-        const rearPt = this.track.getTrackPoint(clamp(this.position + car.offset - car.halfLen));
+        const frontPt = this.track.getTrackPoint(centre + dir * car.halfLen);
+        const rearPt = this.track.getTrackPoint(centre - dir * car.halfLen);
 
         // Reuse pre-allocated temps (avoids 55 objects/frame)
         car.group.position.lerpVectors(rearPt.position, frontPt.position, 0.5);
@@ -240,26 +290,50 @@ export class PassingTrain {
       (this.headlightPool.material as THREE.ShaderMaterial).uniforms.uStrength.value = 0.06 + darkness * 0.42;
     }
 
-    if (!this.hornPlayed && this.position > grinderDist - 20) {
+    // How far past the grinder the locomotive is (negative = still to come)
+    const past = (this.position - grinderDist) * dir;
+    if (!this.hornPlayed && past > (dir > 0 ? -20 : -100)) {
       this.playHorn(this.fullSpeed);
       this.hornPlayed = true;
     }
 
-    // Done once the last car has run off the end of the track (it used to
-    // vanish all at once 200 m past the grinder, sometimes in plain view)
-    if (this.position - 103 > this.totalLength) {
+    // Done once the last car is out of sight down the line
+    if (past - TAIL > OUT_OF_SIGHT) {
       this.active = false;
       this.group.visible = false;
       this.timer = 0;
-      this.nextEventIn = 60 + Math.random() * 60;
+      this.nextEventIn = 40 + Math.random() * 60;
       this.fullSpeed = false;
     }
   }
 
+  /** The fastest it may go right now (it slows for the work zone, whichever way it comes) */
+  private allowedSpeed(grinderDist: number): number {
+    const d = this.dir;
+    // (seen from the train, "ahead" is always the way it runs)
+    const zoneStart = d > 0 ? grinderDist - ZONE_BEHIND : -(grinderDist + ZONE_AHEAD);
+    const zoneEnd = d > 0 ? grinderDist + ZONE_AHEAD : -(grinderDist - ZONE_BEHIND);
+    return freightAllowedSpeed(d * this.position + NOSE, d * this.position - TAIL, zoneStart, zoneEnd, this.cruiseSpeed);
+  }
+
   /** A train is on its way and will reach the grinder in the next few seconds */
   nearing(grinderDist: number): boolean {
-    const gap = grinderDist - this.position;
+    const gap = (grinderDist - this.position) * this.dir;
     return this.active && gap > 20 && gap < this.speed * 14;
+  }
+
+  /**
+   * The revenue train on the countdown is due in `seconds`: send it, coming
+   * toward the grinder, so that it gets there on time. (If a train is
+   * already passing, that's the one.)
+   */
+  sendRevenueTrain(grinderDist: number, seconds: number): void {
+    if (this.active) return;
+    this.startPass(grinderDist, -1);
+    this.cruiseSpeed = 24;
+    const away = ZONE_AHEAD + NOSE + approachDistance(seconds, this.cruiseSpeed);
+    this.position = grinderDist + Math.min(OUT_OF_SIGHT, away);
+    this.speed = this.allowedSpeed(grinderDist);
   }
 
   /** This pass is a celebration run: full track speed, a friendly toot-toot */
@@ -274,8 +348,8 @@ export class PassingTrain {
    * @returns true if a train was sent
    */
   celebratePass(grinderDist: number, behind = 260, speed = 33): boolean {
-    if (this.active) return false;
-    this.startPass(grinderDist);
+    if (this.active || (this.revenueIn !== null && this.revenueIn < 40)) return false;
+    this.startPass(grinderDist, 1);
     this.fullSpeed = true;
     this.position = grinderDist - behind;
     this.cruiseSpeed = speed;
@@ -283,15 +357,14 @@ export class PassingTrain {
     return true;
   }
 
-  private startPass(grinderDist: number): void {
+  private startPass(grinderDist: number, dir: 1 | -1): void {
     this.active = true;
     this.group.visible = true;
     this.fullSpeed = false;
-    // Start far enough back to brake for the work zone before anyone sees it
-    this.position = grinderDist - 450;
+    this.dir = dir;
+    this.position = grinderDist - dir * OUT_OF_SIGHT;
     this.cruiseSpeed = 20 + Math.random() * 15;
-    this.speed = Math.min(this.cruiseSpeed, freightAllowedSpeed(
-      this.position + 9, this.position - 103, grinderDist - 80, grinderDist + 100, this.cruiseSpeed));
+    this.speed = this.allowedSpeed(grinderDist);
     this.hornPlayed = false;
   }
 
@@ -338,8 +411,11 @@ export class PassingTrain {
     const railGeo = new THREE.BoxGeometry(0.07, 0.2, 5);
     const tieGeo = new THREE.BoxGeometry(2.6, 0.12, 0.18);
 
-    const chunkCount = Math.floor(this.totalLength / 5);
-    const tieCount = Math.floor(this.totalLength / 0.6);
+    // Bed and rails run all the way out into the haze; ties only as far as you can tell
+    const first = -RUN_ON / 5;
+    const chunkCount = Math.floor((this.totalLength + RUN_ON) / 5) - first;
+    const firstTie = -Math.round(TIES_OUT / 0.6);
+    const tieCount = Math.floor((this.totalLength + TIES_OUT) / 0.6) - firstTie;
 
     const ballastInst = new THREE.InstancedMesh(ballastGeo, ballastMat, chunkCount);
     const shoulderInst = new THREE.InstancedMesh(shoulderGeo, shoulderMat, chunkCount * 2);
@@ -362,7 +438,7 @@ export class PassingTrain {
     let railIdx = 0;
 
     for (let i = 0; i < chunkCount; i++) {
-      const d = i * 5;
+      const d = (first + i) * 5;
       const tp = this.track.getTrackPoint(d);
 
       tmpRight.crossVectors(worldUp, tp.forward).normalize();
@@ -392,7 +468,7 @@ export class PassingTrain {
 
     // Ties
     for (let i = 0; i < tieCount; i++) {
-      const d = i * 0.6;
+      const d = (firstTie + i) * 0.6;
       const tp = this.track.getTrackPoint(d);
       tmpRight.crossVectors(worldUp, tp.forward).normalize();
       tmpQuat.setFromRotationMatrix(tmpMat4.makeBasis(tmpRight, worldUp, tp.forward));

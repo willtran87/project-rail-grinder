@@ -188,12 +188,11 @@ export class GhostReplay {
   /** Each grinding car sits on the track between its two bogies */
   private placeCars(pos: number): void {
     const g = this.game;
-    const clamp = (d: number) => Math.max(0.1, Math.min(g.trackLength - 0.1, d));
     g.grinder.group.position.set(0, 0, 0);
     g.grinder.group.quaternion.identity();
     for (const car of g.grinder.cars) {
-      const front = g.track.getTrackPoint(clamp(pos + car.offset + car.halfLength));
-      const rear = g.track.getTrackPoint(clamp(pos + car.offset - car.halfLength));
+      const front = g.track.getTrackPoint(pos + car.offset + car.halfLength);
+      const rear = g.track.getTrackPoint(pos + car.offset - car.halfLength);
       car.group.position.lerpVectors(rear.position, front.position, 0.5);
       const fwd = this._fwd.subVectors(front.position, rear.position).normalize();
       const right = this._right.crossVectors(GhostReplay.WORLD_UP, fwd).normalize();

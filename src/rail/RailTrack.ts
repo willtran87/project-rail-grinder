@@ -6,6 +6,11 @@
  * Rail segments, ties, and ballast are placed along the curve with
  * proper rotation and banking angles.
  *
+ * THE LINE DOESN'T STOP AT THE JOB. Your sections are a stretch of a railway
+ * that goes on in both directions, so the track carries on for RUN_ON metres
+ * past each end (distances below 0 and above totalLength). Nothing there is
+ * scored: it's the rest of the line, running off into the haze.
+ *
  * Scale: 1 scene unit ≈ 1 meter.
  */
 
@@ -15,11 +20,21 @@ import { RailSegment, getGrindMarkTexture } from './RailSegment';
 import { RailBatch } from './RailBatch';
 import { createBallastGeometry, createBallastMaterial } from '../world/trackBed';
 import { disposeObject3D } from '../core/dispose';
+import { seededRandom } from '../game/defects';
 
 const GAUGE_WIDTH = 1.6;
 export const VISUAL_SEGMENT_LENGTH = 5; // must match RailSegment.SEGMENT_LENGTH
 export const GAME_SECTION_LENGTH = 20;  // gameplay sections (scoring, defects)
 const TIE_SPACING = 0.6;
+
+/** How far the railway carries on past each end of the job (m): out into the haze */
+export const RUN_ON = 700;
+/** ...and how much of that is drawn in full detail (beyond it nobody could tell) */
+const RUN_ON_RAILS = 100;
+const RUN_ON_TIES = 260;
+/** A bend at the end of the job straightens out (and its banking eases) over this distance (m) */
+const RUN_ON_STRAIGHTEN = 180;
+const RUN_ON_UNBANK = 40;
 
 export interface TrackPoint {
   position: THREE.Vector3;
@@ -32,7 +47,7 @@ export interface TrackPoint {
 
 export class RailTrack {
   readonly group: THREE.Group;
-  /** Ties + ballast meshes, freed in dispose() */
+  /** Ties, ballast and far rails, freed in dispose() */
   private bedMeshes: THREE.Object3D[] = [];
   readonly leftSegments: RailSegment[] = [];
   readonly rightSegments: RailSegment[] = [];
@@ -51,6 +66,8 @@ export class RailTrack {
   private lutPos!: Float32Array;   // x, y, z per sample
   private lutFwd!: Float32Array;   // unit tangent per sample
   private lutCount = 0;
+  /** Number of samples before distance 0 (the run-on at the start) */
+  private static readonly LUT_BEFORE = RUN_ON / RailTrack.LUT_STEP;
   // Results come from a small rotating pool, so a couple of calls in a row
   // (e.g. front and rear bogie) don't overwrite each other
   private static readonly POOL = 16;
@@ -61,7 +78,7 @@ export class RailTrack {
 
   /** The spline path the track follows */
   readonly path: THREE.CatmullRomCurve3;
-  /** Total arc length of the track in scene units */
+  /** Length of the job's own track (m). The line itself runs on past both ends: see RUN_ON */
   readonly totalLength: number;
   /** Number of visual segments (short, for smooth curves) */
   readonly segmentCount: number;
@@ -95,19 +112,43 @@ export class RailTrack {
     this.buildBallast();
   }
 
-  /** Sample the spline once (see getTrackPoint) */
+  /** Sample the whole line once: the run-on, the job's spline, the run-on (see getTrackPoint) */
   private buildLookup(): void {
-    const n = Math.ceil(this.totalLength / RailTrack.LUT_STEP) + 1;
+    const step = RailTrack.LUT_STEP;
+    const before = RailTrack.LUT_BEFORE;
+    const n = Math.ceil((this.totalLength + RUN_ON) / step) + 1 + before;
     this.lutCount = n;
     this.lutPos = new Float32Array(n * 3);
     this.lutFwd = new Float32Array(n * 3);
-    const p = new THREE.Vector3(), f = new THREE.Vector3();
-    for (let i = 0; i < n; i++) {
-      const t = Math.min(1, (i * RailTrack.LUT_STEP) / this.totalLength);
-      this.path.getPointAt(t, p);
-      this.path.getTangentAt(t, f).normalize();
+    const put = (i: number, p: THREE.Vector3, f: THREE.Vector3) => {
       this.lutPos[i * 3] = p.x; this.lutPos[i * 3 + 1] = p.y; this.lutPos[i * 3 + 2] = p.z;
       this.lutFwd[i * 3] = f.x; this.lutFwd[i * 3 + 1] = f.y; this.lutFwd[i * 3 + 2] = f.z;
+    };
+    const p = new THREE.Vector3(), f = new THREE.Vector3();
+    const last = Math.floor(this.totalLength / step); // last sample on the spline itself
+    for (let i = 0; i <= last; i++) {
+      const t = Math.min(1, (i * step) / this.totalLength);
+      this.path.getPointAt(t, p);
+      this.path.getTangentAt(t, f).normalize();
+      put(before + i, p, f);
+    }
+    // Past each end: carry on the way the track was heading, easing out of
+    // any bend until it runs straight up the map (+z), like the routes do
+    for (const dir of [-1, 1]) {
+      this.path.getPointAt(dir < 0 ? 0 : 1, p);
+      this.path.getTangentAt(dir < 0 ? 0 : 1, f);
+      const heading = Math.atan2(f.x, f.z);
+      let u = 0; // metres past the end
+      const end = dir < 0 ? 0 : this.totalLength;
+      for (let i = dir < 0 ? before - 1 : before + last + 1; i >= 0 && i < n; i += dir) {
+        const next = ((i - before) * step - end) * dir;
+        const ease = Math.min(1, next / RUN_ON_STRAIGHTEN);
+        const h = heading * (1 - ease * ease * (3 - 2 * ease));
+        f.set(Math.sin(h), 0, Math.cos(h));
+        p.addScaledVector(f, dir * (next - u));
+        u = next;
+        put(i, p, f);
+      }
     }
     for (let i = 0; i < RailTrack.POOL; i++) {
       this.tpPool.push({
@@ -118,15 +159,16 @@ export class RailTrack {
   }
 
   /**
-   * Get a point along the track at a given distance from the start.
+   * Get a point along the track at a given distance from the start. Below 0
+   * and past totalLength you get the rest of the line, up to RUN_ON metres out.
    * Interpolated from a table sampled every 25 cm (error well under a millimetre).
    * NOTE: the returned object is reused after 16 more calls — copy anything
    * you need to keep.
    */
   getTrackPoint(distance: number): TrackPoint {
-    const d = Math.max(0, Math.min(this.totalLength, distance));
-    const t = d / this.totalLength;
-    const f = Math.min(this.lutCount - 1.000001, d / RailTrack.LUT_STEP);
+    const d = Math.max(-RUN_ON, Math.min(this.totalLength + RUN_ON, distance));
+    const t = Math.max(0, Math.min(1, d / this.totalLength));
+    const f = Math.min(this.lutCount - 1.000001, d / RailTrack.LUT_STEP + RailTrack.LUT_BEFORE);
     const i = Math.floor(f), k = f - i;
     const a = i * 3, b = a + 3;
     const P = this.lutPos, F = this.lutFwd;
@@ -140,7 +182,8 @@ export class RailTrack {
     const up = tp.up.crossVectors(forward, right).normalize();
 
     // Apply banking
-    const bank = this.getBankAtT(t);
+    const past = Math.max(-d, d - this.totalLength, 0);
+    const bank = this.getBankAtT(t) * Math.max(0, 1 - past / RUN_ON_UNBANK);
     this._tpBankQuat.setFromAxisAngle(forward, bank);
     up.applyQuaternion(this._tpBankQuat);
     right.applyQuaternion(this._tpBankQuat);
@@ -249,14 +292,23 @@ export class RailTrack {
     const quat = new THREE.Quaternion();
     const one = new THREE.Vector3(1, 1, 1);
     const pos = new THREE.Vector3();
-    for (const side of ['left', 'right'] as const) {
-      const lateralDir = side === 'left' ? -1 : 1;
-      for (let i = 0; i < this.segmentCount; i++) {
-        const tp = this.getTrackPoint(i * VISUAL_SEGMENT_LENGTH);
-        // Offset laterally from the track centre, aligned with direction and banking
-        pos.copy(tp.position).addScaledVector(tp.right, lateralDir * GAUGE_WIDTH / 2);
-        quat.setFromRotationMatrix(basis.makeBasis(tp.right, tp.up, tp.forward));
-        transforms.push(new THREE.Matrix4().compose(pos, quat, one));
+    const addSegment = (lateralDir: number, i: number) => {
+      const tp = this.getTrackPoint(i * VISUAL_SEGMENT_LENGTH);
+      // Offset laterally from the track centre, aligned with direction and banking
+      pos.copy(tp.position).addScaledVector(tp.right, lateralDir * GAUGE_WIDTH / 2);
+      quat.setFromRotationMatrix(basis.makeBasis(tp.right, tp.up, tp.forward));
+      transforms.push(new THREE.Matrix4().compose(pos, quat, one));
+    };
+    for (const lateralDir of [-1, 1]) {
+      for (let i = 0; i < this.segmentCount; i++) addSegment(lateralDir, i);
+    }
+    // The first stretch past each end: the same rail (it has to match right
+    // where the job's own rail stops), in slots 2n and up
+    const more = RUN_ON_RAILS / VISUAL_SEGMENT_LENGTH;
+    for (const lateralDir of [-1, 1]) {
+      for (let i = 1; i <= more; i++) {
+        addSegment(lateralDir, -i);
+        addSegment(lateralDir, this.segmentCount - 1 + i);
       }
     }
 
@@ -270,8 +322,48 @@ export class RailTrack {
       this.leftSegments.push(new RailSegment(lp, this.batch, i, activate));
       this.rightSegments.push(new RailSegment(rp, this.batch, this.segmentCount + i, activate));
     }
+    const plain = new RailProfile();
+    for (let slot = this.segmentCount * 2; slot < transforms.length; slot++) new RailSegment(plain, this.batch, slot);
     this.batch.finishBuild();
     this.group.add(this.batch.railMesh, this.batch.shineMesh);
+    this.buildFarRails(this.segmentCount * VISUAL_SEGMENT_LENGTH + RUN_ON_RAILS);
+  }
+
+  /**
+   * The rails from there out to the haze: two thin steel strips per end. From
+   * 100 m away the full rail shape would only cost time, it can't be seen.
+   * @param after - where the detailed rail stops at the far end (m)
+   */
+  private buildFarRails(after: number): void {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    const STEP = 10;
+    // Across the rail (m from its middle, m above its foot): side, top, side
+    const shape = [[-0.035, -0.2], [-0.035, 0], [0.035, 0], [0.035, -0.2]];
+    const p = new THREE.Vector3();
+    for (const [from, to] of [[-RUN_ON, -RUN_ON_RAILS], [after, this.totalLength + RUN_ON]]) {
+      const count = Math.ceil((to - from) / STEP);
+      for (const side of [-1, 1]) {
+        for (let i = 0; i <= count; i++) {
+          const tp = this.getTrackPoint(Math.min(to, from + i * STEP));
+          const base = positions.length / 3;
+          for (const [x, y] of shape) {
+            p.copy(tp.position).addScaledVector(tp.right, side * GAUGE_WIDTH / 2 + x);
+            positions.push(p.x, p.y + y, p.z);
+          }
+          if (i === count) continue;
+          for (let k = 0; k < 3; k++) indices.push(base + k, base + k + 4, base + k + 1, base + k + 1, base + k + 4, base + k + 5);
+        }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    const far = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x8a8078 }));
+    far.name = 'far-rails';
+    this.group.add(far);
+    this.bedMeshes.push(far);
   }
 
   /**
@@ -284,22 +376,28 @@ export class RailTrack {
     const tieMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0 });
 
     const tieCount = Math.floor(this.totalLength / TIE_SPACING);
-    const ties = new THREE.InstancedMesh(tieGeometry, tieMaterial, tieCount);
+    const more = Math.round(RUN_ON_TIES / TIE_SPACING); // past each end
+    const ties = new THREE.InstancedMesh(tieGeometry, tieMaterial, tieCount + more * 2);
+    // (the run-on has its own random numbers, so it never changes the job's own look)
+    const farRandom = seededRandom(4711);
     const matrix = new THREE.Matrix4();
     const basis = new THREE.Matrix4();
     const quat = new THREE.Quaternion();
     const pos = new THREE.Vector3();
     const one = new THREE.Vector3(1, 1, 1);
     const tone = new THREE.Color();
-    for (let i = 0; i < tieCount; i++) {
-      const tp = this.getTrackPoint(i * TIE_SPACING);
+    for (let i = 0; i < ties.count; i++) {
+      const random = i < tieCount ? Math.random : farRandom;
+      // the job's ties first, then the ones past the far end, then before the start
+      const k = i < tieCount + more ? i : tieCount + more - 1 - i;
+      const tp = this.getTrackPoint(k * TIE_SPACING);
       pos.copy(tp.position);
       pos.y -= 0.30;
       // Align tie perpendicular to track direction with banking
       quat.setFromRotationMatrix(basis.makeBasis(tp.right, tp.up, tp.forward));
       ties.setMatrixAt(i, matrix.compose(pos, quat, one));
       // Weathered wood: brown with random lightness / greyness
-      tone.setHSL(0.07 + Math.random() * 0.03, 0.22 + Math.random() * 0.15, 0.2 + Math.random() * 0.1, THREE.SRGBColorSpace);
+      tone.setHSL(0.07 + random() * 0.03, 0.22 + random() * 0.15, 0.2 + random() * 0.1, THREE.SRGBColorSpace);
       ties.setColorAt(i, tone);
     }
     ties.instanceMatrix.needsUpdate = true;
@@ -322,7 +420,9 @@ export class RailTrack {
     const material = createBallastMaterial(0xe6e0d6);
     this.ballastMaterial = material;
 
-    const chunkCount = Math.floor(this.totalLength / chunkLength);
+    // (all the way out: from far off, the bed is what you see of a railway)
+    const first = -RUN_ON / chunkLength;
+    const chunkCount = Math.floor((this.totalLength + RUN_ON) / chunkLength) - first;
     const ballast = new THREE.InstancedMesh(geometry, material, chunkCount);
     const matrix = new THREE.Matrix4();
     const basis = new THREE.Matrix4();
@@ -330,7 +430,7 @@ export class RailTrack {
     const pos = new THREE.Vector3();
     const one = new THREE.Vector3(1, 1, 1);
     for (let i = 0; i < chunkCount; i++) {
-      const tp = this.getTrackPoint(i * chunkLength + chunkLength / 2);
+      const tp = this.getTrackPoint((first + i) * chunkLength + chunkLength / 2);
       pos.copy(tp.position);
       pos.y -= 0.33; // top of the stones just under the tie tops
       quat.setFromRotationMatrix(basis.makeBasis(tp.right, tp.up, tp.forward));
