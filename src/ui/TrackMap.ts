@@ -9,6 +9,12 @@
  * and WHAT still needs work — the "inspection report" before grinding.
  */
 import { getPalette, isColorblindMode } from './palette';
+import { backCanvas } from './backCanvas';
+
+/** Size of the map (px), and the space left at both ends of the track */
+const MAP_W = 720, MAP_H = 62, PAD = 18;
+/** One font for the whole interface (see index.html --ui-font) */
+const FONT = 'Inter, sans-serif';
 
 export interface SegmentStatus {
   defectSeverity: number;
@@ -25,6 +31,8 @@ export interface SegmentStatus {
 export class TrackMap {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  /** Copy the finished drawing onto the page (see backCanvas.ts) */
+  private show: () => void;
   private segments: SegmentStatus[] = [];
   private grinderT: number = 0; // 0-1 position along track
 
@@ -32,17 +40,15 @@ export class TrackMap {
     // Create the canvas element
     this.canvas = document.createElement('canvas');
     this.canvas.id = 'track-map';
-    this.canvas.width = 600;
-    this.canvas.height = 50;
+    this.canvas.className = 'ui-panel';
+    this.canvas.width = MAP_W;
+    this.canvas.height = MAP_H;
     this.canvas.style.cssText = `
       position: absolute;
-      top: 12px;
+      top: 8px;
       left: 50%;
       transform: translateX(-50%);
-      background: rgba(0, 0, 0, 0.85);
-      border: 2px solid #555;
       pointer-events: auto; cursor: pointer;
-      image-rendering: pixelated;
     `;
     document.body.appendChild(this.canvas);
     // Planning (#44): click / tap a section to make it your NEXT target
@@ -54,9 +60,9 @@ export class TrackMap {
 
     // Hover a section for details (damage kind, estimated passes, accuracy)
     this.tooltip = document.createElement('div');
+    this.tooltip.className = 'ui-panel';
     this.tooltip.style.cssText = `position: absolute; z-index: 41; pointer-events: none; display: none;
-      background: rgba(0,0,0,0.88); border: 1px solid #555; border-radius: 4px; padding: 6px 9px;
-      font-family: var(--ui-mono, monospace); font-size: 10px; color: #ddd; white-space: nowrap;`;
+      padding: 8px 12px; font-size: 12px; line-height: 1.5; white-space: nowrap;`;
     document.body.appendChild(this.tooltip);
     this.canvas.addEventListener('mousemove', (e) => {
       const r = this.canvas.getBoundingClientRect();
@@ -71,7 +77,7 @@ export class TrackMap {
       this.tooltip.style.top = `${r.bottom + 6}px`;
     });
     this.canvas.addEventListener('mouseleave', () => { this.tooltip.style.display = 'none'; });
-    this.ctx = this.canvas.getContext('2d')!;
+    ({ ctx: this.ctx, show: this.show } = backCanvas(this.canvas));
   }
 
   // Redraw-on-change (see draw)
@@ -98,18 +104,14 @@ export class TrackMap {
   }
   /** Per section: true = could be finished before the train, false = not, null = done / no mark */
   private planFits: (boolean | null)[] | null = null;
-  /** Seconds until the next revenue train arrives (-1 = none), for the TRAIN label */
-  private trainEta = -1;
   /**
    * Planning marks (null = no train coming: no marks)
-   * @param trainSeconds - when the next revenue train arrives (s), shown on its marker
    */
-  setPlanFits(fits: (boolean | null)[] | null, trainSeconds = -1): void {
+  setPlanFits(fits: (boolean | null)[] | null): void {
     const key = fits ? fits.map((f) => (f === null ? '-' : f ? '1' : '0')).join('') : '';
     const old = this.planFits ? this.planFits.map((f) => (f === null ? '-' : f ? '1' : '0')).join('') : '';
-    if (key !== old || Math.ceil(trainSeconds) !== Math.ceil(this.trainEta)) this.dirty = true;
+    if (key !== old) this.dirty = true;
     this.planFits = fits;
-    this.trainEta = trainSeconds;
   }
 
   /** Which section is under this screen x (clientX), or -1 */
@@ -117,7 +119,7 @@ export class TrackMap {
     const r = this.canvas.getBoundingClientRect();
     const x = (clientX - r.left) * (this.canvas.width / Math.max(1, r.width));
     const count = this.segments.length;
-    const i = Math.floor((x - 20) / ((this.canvas.width - 40) / Math.max(1, count)));
+    const i = Math.floor((x - PAD) / ((this.canvas.width - PAD * 2) / Math.max(1, count)));
     return i >= 0 && i < count ? i : -1;
   }
 
@@ -148,7 +150,7 @@ export class TrackMap {
 
   /** Everything about a section's bar that shows on screen, as one string */
   private visualKey(seg: SegmentStatus): string {
-    const segW = (this.canvas.width - 40) / Math.max(1, this.segments.length);
+    const segW = (this.canvas.width - PAD * 2) / Math.max(1, this.segments.length);
     const progressPx = Math.round((segW - 2) * seg.grindProgress);
     const colorBand = (seg.kindCode ?? '') + (seg.completed ? 'done'
       : seg.grindProgress > 0.01 ? (seg.accuracy > 0.8 ? 'g' : seg.accuracy > 0.5 ? 'm' : 'p')
@@ -205,7 +207,7 @@ export class TrackMap {
 
     const now = Date.now();
     const trainShown = this.revenueTrainT >= 0 && this.revenueTrainT <= 1;
-    const key = `${Math.round(this.grinderT * (width - 40) * 2)}|${this.nextTarget}|`
+    const key = `${Math.round(this.grinderT * (width - PAD * 2) * 2)}|${this.nextTarget}|`
       + `${Math.sin(now * 0.006) > 0}|${trainShown ? Math.round(this.revenueTrainT * 1000) + ':' + Math.floor(now / 33) : -1}|`
       + `${isColorblindMode()}`;
     if (!this.dirty && key === this.lastKey) return;
@@ -214,209 +216,118 @@ export class TrackMap {
 
     ctx.clearRect(0, 0, width, height);
 
-    const padding = 20;
-    const trackW = width - padding * 2;
+    const trackW = width - PAD * 2;
     const segW = trackW / count;
-    const trackY = height / 2;
-    const barH = 16;
+    const barH = 20;
+    const top = 20, bottom = top + barH;
+    const pal = getPalette(); // normal or colour-blind colours (key C)
+    const clock = (s: number) => `${Math.floor(Math.ceil(s) / 60)}:${String(Math.ceil(s) % 60).padStart(2, '0')}`;
+    ctx.textAlign = 'center';
 
-    // Draw track rail lines
-    ctx.strokeStyle = '#444';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(padding, trackY - 3);
-    ctx.lineTo(padding + trackW, trackY - 3);
-    ctx.moveTo(padding, trackY + 3);
-    ctx.lineTo(padding + trackW, trackY + 3);
-    ctx.stroke();
+    // The rail that joins the sections
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(PAD - 8, top + barH / 2 - 2, trackW + 16, 4);
 
-    // Draw each segment
     for (let i = 0; i < count; i++) {
       const seg = this.segments[i];
-      const x = padding + i * segW;
+      const x = PAD + i * segW + 1.5, w = segW - 3, mid = x + w / 2;
 
-      // Background bar showing defect severity
-      // Colours come from the active palette (normal or colour-blind — key C)
-      const pal = getPalette();
-      let barColor: string;
-      if (seg.completed) {
-        barColor = pal.mapDone;
-      } else if (seg.grindProgress > 0.01) {
-        // Being worked on - show accuracy
-        const acc = seg.accuracy;
-        if (acc > 0.8) barColor = pal.mapWorkGood;
-        else if (acc > 0.5) barColor = pal.mapWorkMid;
-        else barColor = pal.mapWorkPoor;
-      } else {
-        // Not started - show defect severity
+      // The bar's colour: how bad the damage is, how well the work is going, or done
+      let color: string;
+      if (seg.completed) color = pal.mapDone;
+      else if (seg.grindProgress > 0.01) color = seg.accuracy > 0.8 ? pal.mapWorkGood : seg.accuracy > 0.5 ? pal.mapWorkMid : pal.mapWorkPoor;
+      else {
         const sev = seg.defectSeverity;
-        if (sev > 0.7) barColor = pal.mapSevere;
-        else if (sev > 0.4) barColor = pal.mapModerate;
-        else if (sev > 0.1) barColor = pal.mapLight;
-        else barColor = pal.mapNone;
+        color = sev > 0.7 ? pal.mapSevere : sev > 0.4 ? pal.mapModerate : sev > 0.1 ? pal.mapLight : pal.mapNone;
       }
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.roundRect(x, top, w, barH, 4); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.22)'; // light along the top edge
+      ctx.fillRect(x + 3, top + 1, w - 6, 1.5);
 
-      // Segment bar
-      ctx.fillStyle = barColor;
-      ctx.fillRect(x + 1, trackY - barH / 2, segW - 2, barH);
-
-      // Quality meter under the bar: fills toward the 80% finish line while you work on it
-      if (!seg.completed && seg.grindProgress > 0.01) {
-        const q = Math.min(1, seg.accuracy / 0.8);
-        ctx.fillStyle = 'rgba(0,0,0,0.5)';
-        ctx.fillRect(x + 1, trackY + barH / 2 + 1, segW - 2, 3);
-        ctx.fillStyle = q >= 1 ? pal.mapDone : q > 0.6 ? pal.mapWorkMid : pal.mapWorkPoor;
-        ctx.fillRect(x + 1, trackY + barH / 2 + 1, (segW - 2) * q, 3);
-      }
-      // Finished: one gold pip per star
-      if (seg.completed && seg.stars) {
-        ctx.fillStyle = '#ffd84a';
-        for (let p = 0; p < seg.stars; p++) {
-          ctx.fillRect(x + segW / 2 - (seg.stars * 4) / 2 + p * 4, trackY - barH / 2 - 4, 3, 3);
+      if (seg.completed) {
+        // Finished: one gold star per star earned, or a tick
+        ctx.fillStyle = seg.stars ? '#fff3b0' : '#ffffff';
+        ctx.font = `700 ${seg.stars ? Math.min(11, w / 3.2) : 12}px ${FONT}`;
+        ctx.fillText(seg.stars ? '★'.repeat(seg.stars) : '✓', mid, top + 14);
+      } else {
+        if (seg.grindProgress > 0.01) {
+          // Quality so far: fills toward the 80% finish line while you work on it
+          const q = Math.min(1, seg.accuracy / 0.8);
+          ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(x + 3, bottom - 6, w - 6, 3);
+          ctx.fillStyle = '#ffffff'; ctx.fillRect(x + 3, bottom - 6, (w - 6) * q, 3);
+        }
+        // Damage kind (one letter); a dark ring means trains must go slow here
+        if (seg.kindCode) {
+          ctx.fillStyle = 'rgba(20,14,10,0.85)';
+          ctx.font = `800 11px ${FONT}`;
+          ctx.fillText(seg.kindCode, mid, top + (seg.grindProgress > 0.01 ? 12 : 14));
+        }
+        if (seg.slowOrder) {
+          ctx.strokeStyle = 'rgba(30,8,4,0.6)'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.roundRect(x + 2, top + 2, w - 4, barH - 4, 3); ctx.stroke();
         }
       }
 
-      // Grind progress overlay (darker fill from left)
-      if (seg.grindProgress > 0 && !seg.completed) {
-        ctx.fillStyle = 'rgba(100, 200, 100, 0.3)';
-        ctx.fillRect(x + 1, trackY - barH / 2, (segW - 2) * seg.grindProgress, barH);
+      // The section to do next: orange frame (blue if you picked it yourself, #44)
+      const planned = i === this._chosen && !seg.completed;
+      const next = i === this.nextTarget && !seg.completed;
+      if (planned || next) {
+        ctx.strokeStyle = planned ? '#8ad0ff' : '#ff9a2e'; ctx.lineWidth = 2;
+        ctx.globalAlpha = planned || Math.sin(now * 0.006) > 0 ? 1 : 0.35;
+        ctx.beginPath(); ctx.roundRect(x - 1.5, top - 1.5, w + 3, barH + 3, 5); ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
-      // Segment border
-      ctx.strokeStyle = '#333';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x + 1, trackY - barH / 2, segW - 2, barH);
-
-      // Status text
-      ctx.font = '7px sans-serif';
-      ctx.textAlign = 'center';
-      if (seg.completed) {
-        ctx.fillStyle = '#fff';
-        ctx.fillText('OK', x + segW / 2, trackY + 3);
-      } else if (seg.slowOrder) {
-        ctx.fillStyle = '#ffcc00';
-        ctx.fillText('SLOW', x + segW / 2, trackY + 3);
-      }
-      // Damage kind letter in the corner of unfinished sections
-      if (!seg.completed && seg.kindCode) {
-        ctx.font = 'bold 6px monospace';
-        ctx.fillStyle = 'rgba(255,255,255,0.75)';
-        ctx.textAlign = 'left';
-        ctx.fillText(seg.kindCode, x + 3, trackY - barH / 2 + 7);
-        ctx.textAlign = 'center';
-      }
-
-      // Planning (#44): the section you chose to do next gets a bright frame
-      if (i === this._chosen && !seg.completed) {
-        ctx.strokeStyle = '#8ad0ff';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(x + 0.5, trackY - barH / 2 - 1.5, segW - 1, barH + 3);
-      }
-
-      // Segment number: green = could be finished before the next revenue
+      // Number underneath: green = could be finished before the next revenue
       // train arrives (from here), red = probably not (only while a train is due)
       const fit = this.planFits?.[i];
-      ctx.fillStyle = fit === true ? '#6fdc7a' : fit === false ? '#ff7a6a' : '#666';
-      ctx.font = fit === undefined || fit === null ? '6px monospace' : 'bold 6px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(`${i + 1}`, x + segW / 2, trackY + barH / 2 + 8);
-    }
-
-    // Draw grinder position indicator
-    const grinderX = padding + this.grinderT * trackW;
-    ctx.fillStyle = '#ffaa00';
-    // Triangle pointing down
-    ctx.beginPath();
-    ctx.moveTo(grinderX, trackY - barH / 2 - 2);
-    ctx.lineTo(grinderX - 5, trackY - barH / 2 - 9);
-    ctx.lineTo(grinderX + 5, trackY - barH / 2 - 9);
-    ctx.closePath();
-    ctx.fill();
-
-    // Grinder label
-    ctx.fillStyle = '#ffaa00';
-    ctx.font = '700 8px Inter, sans-serif'; // one font for the whole UI (#23)
-    ctx.textAlign = 'center';
-    ctx.fillText('GRINDER', grinderX, trackY - barH / 2 - 11);
-
-    // Next target arrow (blinking)
-    if (this.nextTarget >= 0 && this.nextTarget < count) {
-      const blink = Math.sin(Date.now() * 0.006) > 0;
-      if (blink) {
-        const ntX = padding + (this.nextTarget + 0.5) * segW;
-        ctx.fillStyle = '#ff8800';
-        // Arrow pointing down at the target segment
-        ctx.beginPath();
-        ctx.moveTo(ntX, trackY + barH / 2 + 4);
-        ctx.lineTo(ntX - 4, trackY + barH / 2 + 10);
-        ctx.lineTo(ntX + 4, trackY + barH / 2 + 10);
-        ctx.closePath();
-        ctx.fill();
-        ctx.font = '6px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(this.nextTarget === this._chosen ? 'PLAN' : 'NEXT', ntX, trackY + barH / 2 + 17);
-      }
+      ctx.fillStyle = planned ? '#8ad0ff' : next ? '#ff9a2e' : fit === true ? '#6fdc7a' : fit === false ? '#ff7a6a' : '#98a0b8';
+      ctx.font = `${planned || next ? 800 : 600} 10px ${FONT}`;
+      const word = planned ? 'PLAN' : next ? 'NEXT' : '';
+      ctx.fillText(word && w > 26 ? word : `${i + 1}`, mid, bottom + 13);
     }
 
     // Ghost: where your best run was at this point in time
     if (this.ghostT >= 0 && this.ghostT <= 1) {
-      const gx = padding + this.ghostT * trackW;
-      ctx.fillStyle = 'rgba(200, 230, 255, 0.55)';
-      ctx.beginPath();
-      ctx.moveTo(gx, trackY + barH / 2 + 2);
-      ctx.lineTo(gx - 4, trackY + barH / 2 + 8);
-      ctx.lineTo(gx + 4, trackY + barH / 2 + 8);
-      ctx.closePath();
-      ctx.fill();
-      ctx.font = '6px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('BEST', gx, trackY + barH / 2 + 15);
+      const gx = PAD + this.ghostT * trackW;
+      ctx.fillStyle = 'rgba(200,230,255,0.75)';
+      ctx.beginPath(); ctx.moveTo(gx, bottom + 1); ctx.lineTo(gx - 5, bottom + 8); ctx.lineTo(gx + 5, bottom + 8); ctx.closePath(); ctx.fill();
+      ctx.font = `600 9px ${FONT}`;
+      ctx.fillText('BEST', gx, bottom + 18);
     }
 
-    // Revenue train approaching (red triangle moving along the track)
-    if (this.revenueTrainT >= 0 && this.revenueTrainT <= 1) {
-      const rtX = padding + this.revenueTrainT * trackW;
-
-      // Danger zone highlight from train to end of track
-      ctx.fillStyle = 'rgba(255, 30, 30, 0.06)';
-      ctx.fillRect(rtX, trackY - barH / 2 - 1, padding + trackW - rtX, barH + 2);
-
-      // Pulsing red glow around train position
-      const pulse = 0.4 + Math.sin(Date.now() * 0.008) * 0.2;
-      ctx.fillStyle = `rgba(255, 30, 30, ${pulse * 0.15})`;
-      ctx.beginPath(); ctx.arc(rtX, trackY, 14, 0, Math.PI * 2); ctx.fill();
-
-      // Train icon (red triangle pointing left = approaching)
-      ctx.fillStyle = `rgba(255, 40, 40, ${pulse + 0.3})`;
-      ctx.beginPath();
-      ctx.moveTo(rtX - 6, trackY);
-      ctx.lineTo(rtX + 4, trackY - 6);
-      ctx.lineTo(rtX + 4, trackY + 6);
-      ctx.closePath();
-      ctx.fill();
-
-      // Label
-      ctx.fillStyle = '#ff4444';
-      ctx.font = '6px sans-serif';
-      ctx.textAlign = 'center';
-      // With its arrival time, so "fix 3 and 7 before the 2:40 train" is a plan you can read
-      const eta = this.trainEta >= 0 ? ` ${Math.floor(Math.ceil(this.trainEta) / 60)}:${String(Math.ceil(this.trainEta) % 60).padStart(2, '0')}` : '';
-      ctx.fillText(`TRAIN${eta}`, rtX, trackY - barH / 2 - 12);
+    // The next revenue train: a red arrow coming down the line, with its
+    // arrival time, so "fix 3 and 7 before the 2:40 train" is a plan you can read
+    const trainMarker = (t: number, color: string, text: string) => {
+      const rx = PAD + t * trackW;
+      ctx.fillStyle = color;
+      ctx.beginPath(); ctx.moveTo(rx - 7, top + barH / 2); ctx.lineTo(rx + 5, top + 2); ctx.lineTo(rx + 5, bottom - 2); ctx.closePath(); ctx.fill();
+      ctx.font = `700 10px ${FONT}`;
+      const half = ctx.measureText(text).width / 2;
+      ctx.fillText(text, Math.min(rx, width - half - 8), 13);
+    };
+    if (trainShown) {
+      const rx = PAD + this.revenueTrainT * trackW;
+      ctx.fillStyle = 'rgba(255,40,40,0.16)';
+      ctx.fillRect(rx, top - 1, PAD + trackW - rx, barH + 2);
+      const pulse = 0.75 + Math.sin(now * 0.008) * 0.25;
+      trainMarker(this.revenueTrainT, `rgba(255,90,76,${pulse})`, 'TRAIN'); // (its countdown is right below the map)
     } else if (this.scheduledTrainIn >= 0) {
-      // Next train scheduled but not on its way yet: a dim marker at the far end
-      const rtX = padding + trackW;
-      ctx.fillStyle = 'rgba(255, 140, 120, 0.45)';
-      ctx.beginPath();
-      ctx.moveTo(rtX - 6, trackY);
-      ctx.lineTo(rtX + 4, trackY - 6);
-      ctx.lineTo(rtX + 4, trackY + 6);
-      ctx.closePath();
-      ctx.fill();
-      const secs = Math.ceil(this.scheduledTrainIn);
-      ctx.font = '6px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`NEXT TRAIN ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, rtX - 10, trackY - barH / 2 - 12);
+      // Scheduled but not on its way yet: dimmer, at the far end
+      trainMarker(1, 'rgba(255,150,130,0.7)', `NEXT TRAIN ${clock(this.scheduledTrainIn)}`);
     }
+
+    // You are here: a little grinding car standing on the line
+    const gx = PAD + this.grinderT * trackW;
+    ctx.fillStyle = '#161822';
+    ctx.beginPath(); ctx.roundRect(gx - 12, 3, 24, 12, 3); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(gx - 5, 14); ctx.lineTo(gx + 5, 14); ctx.lineTo(gx, 20); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffcc10';
+    ctx.beginPath(); ctx.roundRect(gx - 10.5, 4.5, 21, 6, 1.5); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(gx - 3.5, 13); ctx.lineTo(gx + 3.5, 13); ctx.lineTo(gx, 18); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#d83a2c'; ctx.fillRect(gx - 9, 6.5, 18, 1);
+    this.show();
   }
 
   dispose(): void {

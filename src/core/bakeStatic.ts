@@ -220,6 +220,7 @@ export function bakeStatic(root: THREE.Object3D, opts: BakeOptions = {}): number
     const mesh = new THREE.Mesh(merged, b.material);
     mesh.castShadow = b.cast;
     mesh.receiveShadow = b.receive;
+    mesh.matrixAutoUpdate = false; // sits still inside the model: only follow its parent
     root.add(mesh);
   }
 
@@ -232,6 +233,7 @@ export function bakeStatic(root: THREE.Object3D, opts: BakeOptions = {}): number
       const proxy = new THREE.Mesh(merged, shadowOnlyMaterial);
       proxy.name = 'shadow-proxy';
       proxy.castShadow = true;
+      proxy.matrixAutoUpdate = false;
       proxy.layers.set(SHADOW_LAYER); // invisible to the main camera
       root.add(proxy);
     }

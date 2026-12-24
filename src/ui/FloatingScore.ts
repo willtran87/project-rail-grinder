@@ -55,6 +55,13 @@ const MAX_QUEUE = 4;
 /** Most lines in one banner (older extra lines are dropped) */
 const MAX_LINES = 6;
 
+/** A row of stars: earned ones gold, landing one after another; the rest just outlines */
+function starRow(text: string, animate: boolean): string {
+  return `<div class="banner-line stars">${[...text].map((ch, i) => (ch === '★'
+    ? `<span class="got" style="${animate ? `animation-delay: ${120 + i * 130}ms` : 'animation: none'}">★</span>`
+    : '<span>★</span>')).join('')}</div>`;
+}
+
 export class FloatingScore {
   private container: HTMLElement;
   private bannerEl: HTMLElement;
@@ -176,7 +183,8 @@ export class FloatingScore {
     const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]!));
     this.bannerEl.innerHTML = `
       <div class="banner-title" style="color: ${c.titleColor};">${esc(c.title)}</div>
-      ${c.lines.map((l) => `<div class="banner-line" style="color: ${l.color ?? '#ddd'};">${esc(l.text)}</div>`).join('')}
+      ${c.lines.map((l) => (/^[★☆]+$/.test(l.text) ? starRow(l.text, pop)
+        : `<div class="banner-line" style="color: ${l.color ?? '#ddd'};">${esc(l.text)}</div>`)).join('')}
       ${c.footer ? `<div class="banner-footer">${esc(c.footer)}</div>` : ''}`;
     this.bannerEl.style.opacity = '1';
     if (pop) {

@@ -11,6 +11,7 @@ import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { SHADOW_LAYER } from './bakeStatic';
 import { separateShadowMaterials } from './shadowDepth';
+import { FramePacer } from './framePacing';
 
 /** How many times to divide the screen resolution for the pixel look.
  *  3 = each "pixel" is 3x3 screen pixels. Adjust for more/less chunky. */
@@ -39,7 +40,17 @@ const BLOOM_LEVELS = 3;
 
 /**
  * Final full-screen shader: takes the low-res HDR scene (with bloom already
- * added), applies tone mapping + sRGB output, then a simple colour grade:
+ * added) and turns it into the finished picture.
+ *
+ * Edges (the hand-drawn look): the depth of each game pixel is compared with
+ * its four neighbours. In the depth buffer a flat surface is a perfectly even
+ * ramp, whatever its angle, so any break in the ramp is an edge:
+ *   big step       something stands in front of something else → dark outline
+ *   ridge          two faces meet pointing at you → catches the light
+ *   crease         two faces meet in a corner → a little shade
+ * No extra drawing is needed; it is worked out from the finished scene.
+ *
+ * Then tone mapping + sRGB output, and a simple colour grade:
  *   lift  = colour added to the shadows   (e.g. cool blue at night)
  *   gain  = colour multiplied into highlights (e.g. warm gold at dusk)
  *   saturation / contrast = overall punch
@@ -67,6 +78,11 @@ const OUTPUT_VERTEX = /* glsl */ `
 `;
 const OUTPUT_FRAGMENT = /* glsl */ `
   uniform sampler2D tDiffuse;
+  uniform sampler2D tDepth;
+  uniform float uEdges;      // strength of outlines and edge light, 0 = off
+  uniform vec2 uNearFar;     // camera near / far (m)
+  uniform float uExposure;
+  uniform float uVignette;   // how much the corners darken
   uniform vec3 uLift;
   uniform vec3 uGain;
   uniform float uSaturation;
@@ -110,6 +126,51 @@ const OUTPUT_FRAGMENT = /* glsl */ `
     return smoothstep(40.0, 46.0, deg) * (1.0 - smoothstep(74.0, 82.0, deg))
          * smoothstep(0.62, 0.8, h.y) * smoothstep(0.04, 0.12, h.z);
   }
+  // One over the distance (1/m) of a game pixel: even steps across any flat surface
+  float nearness(ivec2 p) {
+    p = clamp(p, ivec2(0), ivec2(uLowRes) - 1);
+    float d = texelFetch(tDepth, p, 0).r;
+    return mix(1.0 / uNearFar.x, 1.0 / uNearFar.y, d);
+  }
+  // Outlines and edge light (see "Edges" above)
+  vec3 drawEdges(vec3 col, vec2 uv) {
+    ivec2 p = ivec2(uv * uLowRes);
+    float c = nearness(p);
+    float bendX = (2.0 * c - nearness(p + ivec2(1, 0)) - nearness(p - ivec2(1, 0))) / c;
+    float bendY = (2.0 * c - nearness(p + ivec2(0, 1)) - nearness(p - ivec2(0, 1))) / c;
+    float out1 = max(bendX, bendY);
+    float bend = bendX + bendY;
+    // Edges fade out in the distance, where they would only be noise
+    float near = smoothstep(1.0 / 120.0, 1.0 / 35.0, c);
+    float outline = smoothstep(0.035, 0.11, out1);
+    float ridge = smoothstep(0.0012, 0.0045, bend) * (1.0 - smoothstep(0.02, 0.05, out1));
+    float crease = smoothstep(0.0015, 0.006, -bend) * (1.0 - smoothstep(0.02, 0.06, -min(bendX, bendY)));
+    // Things that glow (sparks, lamps) keep their edges clean
+    float glow = smoothstep(1.0, 2.0, max(col.r, max(col.g, col.b)));
+    float k = uEdges * near * (1.0 - glow);
+    vec3 dark = col * vec3(0.36, 0.34, 0.44);       // outlines lean violet, never plain black
+    col = mix(col, dark, outline * k * 0.8);
+    col *= 1.0 + ridge * k * 0.3;
+    col *= 1.0 - crease * k * 0.22;
+    return col;
+  }
+  // Tone mapping: colours stay exactly as painted up to 0.72, and only what
+  // is brighter rolls off toward white (so the sun and sparks don't clip)
+  vec3 toneMap(vec3 c) {
+    c *= uExposure;
+    // Hot metal: as red light gets stronger it turns orange, then yellow, then
+    // white (without this, glowing steel and sparks wash out to pink)
+    float hot = max(0.0, c.r - max(0.85, c.b * 0.85));
+    c.g += 0.34 * hot;
+    c.b = max(0.0, c.b - 0.2 * hot); // never below zero: a negative colour comes out pure black
+    float peak = max(c.r, max(c.g, c.b));
+    const float START = 0.72;
+    if (peak < START) return c;
+    const float D = 1.0 - START;
+    float np = 1.0 - D * D / (peak + D - START);
+    c *= np / peak;
+    return mix(vec3(np), c, 1.0 / (0.12 * (peak - np) + 1.0));
+  }
   void main() {
     vec2 uv = vUv;
     // Heat haze: wobble the picture just above the hot stones
@@ -119,6 +180,7 @@ const OUTPUT_FRAGMENT = /* glsl */ `
       uv += vec2(sin(uv.y * 160.0 + uTime * 9.0), cos(uv.x * 120.0 + uTime * 6.0) * 0.5) * 0.0035 * m;
     }
     vec3 col = texture2D(tDiffuse, uv).rgb;
+    if (uEdges > 0.0) col = drawEdges(col, uv);
     // Sun shafts: smear the brightest sky toward the sun; trees and the
     // consist block it, so beams break around them
     if (uShaft.z > 0.001) {
@@ -136,8 +198,10 @@ const OUTPUT_FRAGMENT = /* glsl */ `
       col += uShaftColor * acc * 0.06 * uShaft.z * fall;
     }
     col += vec3(0.75, 0.8, 1.0) * uFlash * 1.6;
-    gl_FragColor = vec4(col, 1.0);
-    #include <tonemapping_fragment>
+    // Darker corners, in the picture itself so the palette step covers them too
+    vec2 corner = (vUv - 0.5) * vec2(1.0, 0.9);
+    col *= 1.0 - uVignette * smoothstep(0.18, 0.62, dot(corner, corner) * 1.6);
+    gl_FragColor = vec4(toneMap(col), 1.0);
     #include <colorspace_fragment>
     vec3 c = gl_FragColor.rgb;
     float livery = liveryMask(clamp(c, 0.0, 1.0)); // measured before grading
@@ -198,7 +262,6 @@ export class Engine {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
-  readonly clock: { getDelta: () => number };
 
   // Lighting references so other systems can adjust them
   readonly directionalLight: THREE.DirectionalLight;
@@ -234,14 +297,47 @@ export class Engine {
   }
 
   /**
-   * Most frames per second to run (0 = as many as the screen shows).
+   * About how many frames per second to run (0 = as many as the screen shows).
+   * Fitted to the screen, so frames stay evenly spaced: see framePacing.ts.
    * Set from the graphics quality preset.
    */
   fpsCap = 0;
-  /** When the next frame is due (ms, requestAnimationFrame clock) */
-  private nextFrameAt = 0;
+  /** Which refreshes to draw on, and how long each frame stands for (framePacing.ts) */
+  private readonly pacer = new FramePacer();
 
-  /** Turn bloom off on slow machines (a future graphics-quality setting) */
+  /**
+   * Sun shadows: a map of `mapSize` pixels, or 0 for none.
+   *
+   * Whether the sun casts shadows is part of every lit material's shader, so
+   * really switching it means compiling ~50 shaders again. Doing that mid-job
+   * froze the picture for a moment, on exactly the slow machines where
+   * automatic quality turns shadows off. So while a job is being played
+   * (`live`) they are turned off without touching the shaders: the shadow map
+   * is no longer drawn (that's the CPU saving) and its darkness is set to 0.
+   * The lighter shaders come with the next job, behind its loading screen.
+   * @returns true if shaders have to be compiled now (see prewarm)
+   */
+  setShadows(mapSize: number, live: boolean): boolean {
+    const sun = this.directionalLight;
+    const on = mapSize > 0;
+    const before = sun.castShadow;
+    this.renderer.shadowMap.autoUpdate = on;
+    sun.shadow.intensity = on ? 1 : 0;
+    if (on || !live) sun.castShadow = on;
+    if (on && sun.shadow.mapSize.x !== mapSize) {
+      sun.shadow.mapSize.set(mapSize, mapSize);
+      sun.shadow.map?.dispose(); // three.js re-creates it at the new size
+      sun.shadow.map = null;
+    }
+    return sun.castShadow !== before;
+  }
+
+  /** Outlines and edge light, 0 = off (graphics quality; see OUTPUT_FRAGMENT) */
+  readonly edges = { value: 1 };
+  /** How much the corners of the picture darken */
+  readonly vignette = { value: 0.3 };
+  private readonly exposure = { value: 1 };
+  /** Bloom on / off (graphics quality) */
   bloomEnabled = true;
   /** Colour grade uniforms. Tuned per time of day by DayNightCycle. */
   readonly grade: GradeUniforms;
@@ -264,8 +360,10 @@ export class Engine {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.2;
+    // Tone mapping happens in our own output shader (see toneMap), which reads
+    // renderer.toneMappingExposure (DayNightCycle sets it)
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.toneMappingExposure = 1;
     this.renderer.autoClear = false;
     // Count draw calls for the whole frame (scene + bloom + output), not per
     // render() call — the FPS overlay shows them
@@ -286,17 +384,6 @@ export class Engine {
     this.camera.position.set(0, 5, 10);
     this.camera.lookAt(0, 0, 0);
 
-    // Timer for delta time (replaces deprecated THREE.Clock)
-    let lastTime = performance.now();
-    this.clock = {
-      getDelta: () => {
-        const now = performance.now();
-        const dt = (now - lastTime) / 1000;
-        lastTime = now;
-        return Math.min(dt, 0.1); // cap at 100ms to prevent huge jumps
-      }
-    };
-
     // --- Pixel art render target ---
     // Render at 1/scale resolution, then stretch to fill screen
     const scale0 = pixelScaleFor(window.innerHeight);
@@ -312,6 +399,8 @@ export class Engine {
       type: THREE.HalfFloatType,
       depthBuffer: true,
       stencilBuffer: false,
+      // Keep the depth as a texture: the output shader finds edges in it
+      depthTexture: new THREE.DepthTexture(lowW, lowH, THREE.UnsignedIntType),
     });
 
     // Bloom runs at the same low resolution, so the glow stays pixel-art chunky.
@@ -335,7 +424,12 @@ export class Engine {
       uLiveryLift: { value: 1 },
     };
     const quadMat = new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: this.renderTarget.texture }, uLowRes: this.lowRes, ...this.grade, ...this.fx },
+      uniforms: {
+        tDiffuse: { value: this.renderTarget.texture }, tDepth: { value: this.renderTarget.depthTexture },
+        uNearFar: { value: new THREE.Vector2(this.camera.near, this.camera.far) },
+        uLowRes: this.lowRes, uEdges: this.edges, uExposure: this.exposure, uVignette: this.vignette,
+        ...this.grade, ...this.fx,
+      },
       vertexShader: OUTPUT_VERTEX,
       fragmentShader: OUTPUT_FRAGMENT,
       depthTest: false,
@@ -363,8 +457,10 @@ export class Engine {
     this.directionalLight.shadow.camera.right = SHADOW_HALF_SIZE;
     this.directionalLight.shadow.camera.top = SHADOW_HALF_SIZE;
     this.directionalLight.shadow.camera.bottom = -SHADOW_HALF_SIZE;
-    this.directionalLight.shadow.bias = -0.002;
-    this.directionalLight.shadow.normalBias = 0.02;
+    // How far shadows are pushed away from what casts them, to avoid speckles.
+    // Small on purpose: at -0.002 (40 cm) everyone seemed to float above the ground
+    this.directionalLight.shadow.bias = -0.0006;
+    this.directionalLight.shadow.normalBias = 0.06;
     // The shadow map also draws the shadow-only proxy meshes (see bakeStatic)
     this.directionalLight.shadow.camera.layers.enable(SHADOW_LAYER);
     this.scene.add(this.directionalLight);
@@ -430,10 +526,62 @@ export class Engine {
     this.renderer.setRenderTarget(this.renderTarget);
     const done = this.renderer.compileAsync(this.scene, this.camera);
     this.renderer.setRenderTarget(previous);
+    // Only the newest warm-up may end the wait (a second one can start first)
+    const run = ++this.warmUpRun;
     done
       .catch(() => { /* fall back to compiling on first draw */ })
-      .then(() => { if (drawHidden) this.warmDraw(); })
-      .finally(() => { this.compiling = false; });
+      .then(() => {
+        if (run !== this.warmUpRun) return;
+        if (drawHidden) this.warmDraw();
+        this.keepShaders();
+        return this.gpuFinished();
+      })
+      .finally(() => { if (run === this.warmUpRun) this.compiling = false; });
+  }
+  private warmUpRun = 0;
+
+  /**
+   * Keep every compiled shader for the rest of the session.
+   *
+   * Three.js throws a shader away when the last material using it is disposed,
+   * and each job disposes the previous job's whole world: 26 of the ~40 shaders
+   * were compiled again for every new job although nothing about them had
+   * changed. Counting one extra "user" per shader stops that. There are only so
+   * many different ones (under 150 with every route and quality level seen),
+   * so this can't grow without end.
+   */
+  private keepShaders(): void {
+    for (const p of this.renderer.info.programs ?? []) {
+      if (this.keptShaders.has(p)) continue;
+      this.keptShaders.add(p);
+      (p as unknown as { usedTimes: number }).usedTimes++;
+    }
+  }
+  private readonly keptShaders = new WeakSet<object>();
+
+  /**
+   * Wait until the graphics card has really finished everything sent so far.
+   *
+   * Draw calls only queue work: the warm-up draw returns at once while the card
+   * is still building shaders and receiving models. Lifting the loading screen
+   * then made the first frames of play wait for all of it (a ~80 ms freeze).
+   * A "fence" is a marker in that queue we can ask about without blocking.
+   */
+  private gpuFinished(): Promise<void> {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const fence = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!fence) return Promise.resolve();
+    gl.flush();
+    const giveUpAt = performance.now() + 5000;
+    return new Promise((resolve) => {
+      const check = () => {
+        const state = gl.clientWaitSync(fence, 0, 0);
+        if (state === gl.TIMEOUT_EXPIRED && performance.now() < giveUpAt) { setTimeout(check, 8); return; }
+        gl.deleteSync(fence);
+        resolve();
+      };
+      check();
+    });
   }
 
   /**
@@ -469,9 +617,8 @@ export class Engine {
     this.renderer.setRenderTarget(this.renderTarget);
     this.renderer.clear();
     this.renderer.render(this.scene, this.camera);
-    if (this.bloomEnabled) {
-      this.bloom.render(this.renderer, null as unknown as THREE.WebGLRenderTarget, this.renderTarget, 0, false);
-    }
+    // (bloom too, even if this preset has it off: G can switch it on mid-job)
+    this.bloom.render(this.renderer, null as unknown as THREE.WebGLRenderTarget, this.renderTarget, 0, false);
     this.renderer.setRenderTarget(null);
     this.renderer.shadowMap.autoUpdate = shadowWasAuto;
     for (const o of shown) o.visible = false;
@@ -526,15 +673,11 @@ export class Engine {
   private lastShadowWalk = 0;
 
   private animate(time: number): void {
-    // Frame cap: skip screen refreshes until the next frame is due. The due
-    // time advances in fixed steps, so a 144 Hz screen averages a true 60 fps
-    // (alternating 2 and 3 refreshes) instead of dropping to 48.
-    if (this.fpsCap > 0) {
-      const interval = 1000 / this.fpsCap;
-      if (time < this.nextFrameAt - 1) return;
-      this.nextFrameAt = Math.max(this.nextFrameAt + interval, time - interval);
-    }
-    let dt = this.clock.getDelta();
+    // `time` is when this screen refresh happens. The step is measured between
+    // refreshes, not "since the code last ran", so motion is even on screen.
+    const step = this.pacer.next(time, this.fpsCap);
+    if (step === null) return; // frame cap: not this refresh
+    let dt = step;
     this.frameMs = dt * 1000; // real time, before game speed / slow motion
     dt *= this.timeScale;
     if (performance.now() < this.hitStopUntil) dt *= 0.03;
@@ -572,6 +715,7 @@ export class Engine {
       this.bloom.render(this.renderer, null as unknown as THREE.WebGLRenderTarget, this.renderTarget, dt, false);
     }
 
+    this.exposure.value = this.renderer.toneMappingExposure;
     // Step 2: Draw the low-res texture to the screen (upscaled with nearest filter)
     this.renderer.setRenderTarget(null);
     this.renderer.clear();

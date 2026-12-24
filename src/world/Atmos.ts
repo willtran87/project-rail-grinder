@@ -55,6 +55,31 @@ export function applyWindSway(mat: THREE.Material): void {
   mat.needsUpdate = true;
 }
 
+/**
+ * Make room for the camera: a plant or boulder shrinks into the ground as the
+ * camera gets close, instead of filling the picture or being flown through.
+ * It is full size again `near` × 1.7 metres away. Done while placing the
+ * plant's corners, so it costs next to nothing.
+ */
+export function applyMakeRoom(mat: THREE.Material, near: number): void {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (shader, r) => {
+    prev?.call(mat, shader, r);
+    shader.uniforms.uRoom = { value: near };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uRoom;')
+      .replace('#include <project_vertex>', `
+        #ifdef USE_INSTANCING
+          vec2 roomGap = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xz - cameraPosition.xz;
+          transformed *= smoothstep(uRoom, uRoom * 1.7, length(roomGap));
+        #endif
+        #include <project_vertex>`);
+  };
+  const key = mat.customProgramCacheKey?.bind(mat);
+  mat.customProgramCacheKey = () => (key ? key() : '') + '-room';
+  mat.needsUpdate = true;
+}
+
 export class Atmos {
   readonly group = new THREE.Group();
   private puddles: THREE.InstancedMesh;

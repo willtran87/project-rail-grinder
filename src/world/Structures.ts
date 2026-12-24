@@ -486,8 +486,13 @@ export class Structures {
       }
     }
     for (let d = st.from + 5; d <= st.to - 5 + 0.01; d += 5) this.beam(g, [d, -2.9, H], [d, ADJACENT + 2.9, H], 0.2, steel);
-    // Builder's plate over the portal
-    this.box(g, st.from + 5, ADJACENT / 2, H + 0.6, 3.5, 0.8, 0.1, 0x2a2a2a);
+    // Name board across each portal, on two posts so it's clear of the bracing
+    for (const d of [st.from + 5, st.to - 5]) {
+      for (const x of [ADJACENT / 2 - 1.5, ADJACENT / 2 + 1.5]) this.box(g, d, x, H + 0.35, 0.12, 0.7, 0.12, steel);
+      this.box(g, d, ADJACENT / 2, H + 0.75, 3.7, 0.8, 0.08, shade(steel, 0.7));
+      this.box(g, d, ADJACENT / 2, H + 0.75, 3.4, 0.55, 0.12, 0xf2ecd8); // cream, both faces
+      this.box(g, d, ADJACENT / 2, H + 0.75, 2.7, 0.14, 0.14, 0x3a3230); // a line of lettering, too small to read
+    }
   }
 
   // ---- tunnels ----
@@ -811,7 +816,7 @@ export class Structures {
       const p = at(d, a, h - 0.3);
       const tall = 4 + rand() * 4.5;
       const trunk = new THREE.CylinderGeometry(0.14, 0.24, tall * 0.35, 5).translate(p.x, p.y + tall * 0.17, p.z);
-      add(trunk, 0x4a3a2a);
+      add(trunk, 0x6a4a34);
       if (rand() < P.broadleaf) {
         // a broadleaf tree: two or three lumpy round clumps of leaves
         const clumps = 2 + Math.floor(rand() * 2);
@@ -976,12 +981,12 @@ interface TunnelLook { rock: number; lining: number; dressed: number; mortar: nu
 
 const TUNNEL_LOOKS: Partial<Record<Region, TunnelLook>> & { appalachia: TunnelLook } = {
   // sandstone headland with pines and coastal scrub
-  coast:      { rock: 0xb09a78, lining: 0x4a443e, dressed: 0xbcae8e, mortar: 0x8a7e68, tree: 0x3e5e34, leaf: 0x6a7e40, broadleaf: 0.55 },
+  coast:      { rock: 0xb09a78, lining: 0x4a443e, dressed: 0xbcae8e, mortar: 0x8a7e68, tree: 0x5a8a50, leaf: 0x8ca456, broadleaf: 0.55 },
   // grey granite, alpine firs
-  mountain:   { rock: 0x8e8a84, lining: 0x403d3a, dressed: 0xb4aea2, mortar: 0x6e6a62, tree: 0x2f5a3a, leaf: 0x4e7038, broadleaf: 0.1 },
+  mountain:   { rock: 0x8e8a84, lining: 0x403d3a, dressed: 0xb4aea2, mortar: 0x6e6a62, tree: 0x3c7a50, leaf: 0x7aa04c, broadleaf: 0.1 },
   // mossy rock, dark woods
-  forest:     { rock: 0x7e7a6e, lining: 0x3a3733, dressed: 0xa8a294, mortar: 0x6a665c, tree: 0x2a5232, leaf: 0x46703a, broadleaf: 0.2 },
+  forest:     { rock: 0x7e7a6e, lining: 0x3a3733, dressed: 0xa8a294, mortar: 0x6a665c, tree: 0x367048, leaf: 0x6c9c48, broadleaf: 0.2 },
   // weathered sandstone (lighter than it looks: these hills sit in blue haze and
   // the portal is often in shade), mixed hardwood and pine
-  appalachia: { rock: 0x9c8e7a, lining: 0x403b36, dressed: 0xaa9e88, mortar: 0x7a705e, tree: 0x2e5634, leaf: 0x4c7436, broadleaf: 0.65 },
+  appalachia: { rock: 0x9c8e7a, lining: 0x403b36, dressed: 0xaa9e88, mortar: 0x7a705e, tree: 0x447a4c, leaf: 0x74a04a, broadleaf: 0.65 },
 };

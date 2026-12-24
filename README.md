@@ -25,7 +25,7 @@ npm run dev        # open http://localhost:5173 and click the title screen
 | SPACE | Hold to grind |
 | SHIFT | Hold for fast travel |
 | W W (double-tap), or hold W at full speed | Cruise: drive to the next unfinished section and stop at its start |
-| BACKSPACE (⌫) | Back up to the start of the section for another pass |
+| BACKSPACE (⌫) | Turn around for another pass: while grinding, the train reverses and grinds straight back; with the stones up, it lines up at the end of the section |
 | Q / E · A / D | Left stone: angle · pressure |
 | U / O · J / L | Right stone: angle · pressure |
 | X | Hold to spray a lineside fire (stop beside it) |
@@ -44,12 +44,12 @@ Keys can be rebound in Settings → Controls (Backspace included). Gamepads and 
 | (A) | Grind |
 | RT / LT | Drive forward / back (smooth grinding speed while grinding) |
 | (B) | Fast travel |
-| d-pad ↑ / ↓ | Cruise to the next section / back up for another pass |
+| d-pad ↑ / ↓ | Cruise to the next section / turn around for another pass |
 | Left stick · right stick | Left stone · right stone (◀▶ angle, ▲▼ pressure) |
 | (X) · RB · LB | Spray a fire · change stones · hold the revenue train |
 | (Y) · START | Next camera · pause |
 
-On a touch screen the two thumb sticks steer the stones, ▲ ▼ ≫ drive and fast travel, GRIND lowers / lifts the stones, and anything else you need right then (SPRAY, STONES, CRUISE, BACK UP …) appears as a button in the prompt bar.
+On a touch screen the two thumb sticks steer the stones, ▲ ▼ ≫ drive and fast travel, GRIND lowers / lifts the stones, and anything else you need right then (SPRAY, STONES, CRUISE, TURN …) appears as a button in the prompt bar.
 
 **Debug** (for testing): N skips to the next time of day, P toggles rain/snow, `` ` `` shows the frame counter, G cycles graphics quality, and `?unlock` in the URL opens every contract.
 

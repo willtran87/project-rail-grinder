@@ -84,7 +84,6 @@ export class GrindEffects {
     scene.add(this.dust.points);
 
     this.contact = new GrindContact();
-    scene.add(this.contact.group);
 
     this.pools = new GlowPool(GRIND_CAR_OFFSETS.length);
     scene.add(this.pools.mesh);
@@ -175,7 +174,7 @@ export class GrindEffects {
     // The grind-area light also carries the spark and contact glow. While
     // they flare it sits low, under the decks, so the ballast, the stone
     // carriages and the car undersides all light up orange.
-    const flare = this.sparks.sparkLight.intensity + this.contact.contactLight.intensity;
+    const flare = this.sparks.sparkLight.intensity + this.contact.intensity;
     const light = this.lights[1];
     light.intensity = this.workIntensity + flare * (0.45 + this.pulse * 0.8);
     light.position.y = this.workY - Math.min(1.7, flare * 0.25);
@@ -246,8 +245,9 @@ export class GrindEffects {
    * Position effects for this frame.
    * @param grinding - stones down?
    * @param avgPressure - 0..100, drives spark density and light flicker
+   * @param dir - 1 rolling forward, -1 backward: sparks, dust and spray trail behind
    */
-  setState(track: RailTrack, grinderPosition: number, grinding: boolean, avgPressure: number): void {
+  setState(track: RailTrack, grinderPosition: number, grinding: boolean, avgPressure: number, dir = 1): void {
     const len = track.totalLength;
     const clamp = (d: number) => Math.max(0.1, Math.min(len - 0.1, d));
     // Reduced flashing: keep the glow, lose the random flicker
@@ -279,7 +279,7 @@ export class GrindEffects {
         for (let r = 0; r < 2; r++) {
           const ep = this.emitPool[i++];
           ep.position.copy(tp.position).addScaledVector(tp.right, ep.side * STONE_X);
-          ep.forward.copy(tp.forward);
+          ep.forward.copy(tp.forward).multiplyScalar(dir); // the way the train is rolling
           ep.right.copy(tp.right);
         }
       }
@@ -314,8 +314,7 @@ export class GrindEffects {
 
     this.spray.emit(this.lastDt, this.emitPool, avgPressure);
 
-    // Contact light (and the trail of ground markers) at the centre of the grinding section
-    const centre = track.getTrackPoint(clamp(grinderPosition + 6));
-    this.contact.setActive(centre.position, avgPressure);
+    // (how much the contact point lights its surroundings)
+    this.contact.setActive(avgPressure);
   }
 }

@@ -23,7 +23,7 @@ import type { RailTrack } from '../rail/RailTrack';
 /** Distance between poles (m) */
 const POLE_SPACING = 32;
 /** Pole line: metres to the right of the track centre (beyond the freight track's ditch) */
-const POLE_LATERAL = 12.8;
+const POLE_LATERAL = 15.4; // (just behind the side camera, which rides at 13 m)
 const POLE_HEIGHT = 8.2;
 /** Fences: metres from the track centre on each side */
 const FENCE_LEFT = -19.5;
@@ -91,7 +91,7 @@ export class Lineside {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3));
       geo.computeBoundingSphere();
-      const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x1e1c1a, fog: true }));
+      const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x4a4854, fog: true, depthWrite: false }));
       lines.name = 'lineside-wires';
       this.group.add(lines);
     }

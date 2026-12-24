@@ -102,13 +102,13 @@ interface TerrainLook {
 }
 
 const LOOKS: Record<Region, TerrainLook> = {
-  prairie:    { hills: 2.4, wave: 300, cuttings: 0.18, cutHeight: 2.2, fields: 1,    tones: [0x9ed08a, 0xf0d488, 0x7fa070], earth: 0x9a7a52 },
-  mountain:   { hills: 10,  wave: 170, cuttings: 0.5,  cutHeight: 6,   fields: 0,    tones: [0x9cc890, 0xc8c898, 0x78947a], earth: 0x7a6a58 },
-  city:       { hills: 1.2, wave: 220, cuttings: 0.15, cutHeight: 2.5, fields: 0,    tones: [0xa8c49a, 0xc8c4a0, 0x8a9488], earth: 0x7c7064 },
-  coast:      { hills: 6,   wave: 190, cuttings: 0.35, cutHeight: 4,   fields: 0,    tones: [0xa8d090, 0xe0cc8a, 0x88a07a], earth: 0x9c8462 },
+  prairie:    { hills: 2.4, wave: 300, cuttings: 0.18, cutHeight: 2.2, fields: 1,    tones: [0xd6d494, 0xf4dca0, 0xaab878], earth: 0x9a7a52 },
+  mountain:   { hills: 10,  wave: 170, cuttings: 0.5,  cutHeight: 6,   fields: 0,    tones: [0xc0dca8, 0xdcdcb0, 0x98b094], earth: 0x7a6a58 },
+  city:       { hills: 1.2, wave: 220, cuttings: 0.15, cutHeight: 2.5, fields: 0,    tones: [0xc8d4b0, 0xe0dabc, 0xa8ae98], earth: 0x7c7064 },
+  coast:      { hills: 6,   wave: 190, cuttings: 0.35, cutHeight: 4,   fields: 0,    tones: [0xcadca4, 0xecdca4, 0xa8b890], earth: 0x9c8462 },
   desert:     { hills: 4,   wave: 230, cuttings: 0.35, cutHeight: 3.5, fields: 0,    tones: [0xf0e8dc, 0xffe8c8, 0xd8c8b8], earth: 0xb08a68 },
-  forest:     { hills: 8,   wave: 150, cuttings: 0.45, cutHeight: 5,   fields: 0,    tones: [0x90c088, 0xb8c08c, 0x6c8a6c], earth: 0x6c5a44 },
-  appalachia: { hills: 7,   wave: 140, cuttings: 0.5,  cutHeight: 5,   fields: 0.3,  tones: [0x98c48c, 0xc8c090, 0x7a9474], earth: 0x6a5440 },
+  forest:     { hills: 8,   wave: 150, cuttings: 0.45, cutHeight: 5,   fields: 0,    tones: [0xb0d49c, 0xd0d8a4, 0x88a882], earth: 0x6c5a44 },
+  appalachia: { hills: 7,   wave: 140, cuttings: 0.5,  cutHeight: 5,   fields: 0.3,  tones: [0xb8d8a4, 0xe0d8a8, 0x94b08a], earth: 0x6a5440 },
 };
 
 /** Distances across the track (m, + = right) where grid columns go: dense near the track */
@@ -359,9 +359,10 @@ export class Terrain {
         const t = lat < 0 ? -lat - FORMATION_LEFT : lat - FORMATION_RIGHT;
         let r = 1, g = 1, b = 1;
         const tall = t > 0 ? 1 - smooth(0.8, 2.2, t) : 0;          // long pale grass at the shoulder foot
-        r += 0.14 * tall; g += 0.1 * tall; b -= 0.18 * tall;
+        const bare = 1 - Math.min(1, this.opts.snow ?? 0);           // (all of it hidden under snow)
+        r += 0.08 * tall * bare; g += 0.06 * tall * bare; b -= 0.06 * tall * bare;
         const wet = Math.max(0, 1 - Math.abs(t - 2.0) / 1.1);       // damp, lush, shaded ditch bottom
-        r -= 0.3 * wet; g -= 0.16 * wet; b -= 0.22 * wet;
+        r -= 0.24 * wet * bare; g -= 0.14 * wet * bare; b -= 0.2 * wet * bare;
         col[k * 3] = r; col[k * 3 + 1] = g; col[k * 3 + 2] = b;
         terr[k * 2] = Math.abs(lat);
         terr[k * 2 + 1] = this.road[k];

@@ -319,7 +319,7 @@ export class RailTrack {
     const chunkLength = 5;            // metres per piece
     const pieceLength = chunkLength + 0.3; // slight overlap hides seams on curves
     const geometry = createBallastGeometry(GAUGE_WIDTH + 1.4, GAUGE_WIDTH + 3.0, 0.4, pieceLength);
-    const material = createBallastMaterial(0xc8c4bc);
+    const material = createBallastMaterial(0xe6e0d6);
     this.ballastMaterial = material;
 
     const chunkCount = Math.floor(this.totalLength / chunkLength);

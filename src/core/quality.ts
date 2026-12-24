@@ -4,7 +4,7 @@
  *   HIGH    everything on: bloom, 1024 shadows, ground mist, full dust,
  *           as many frames as the screen shows (144 on a 144 Hz monitor)
  *   MEDIUM  bloom on, softer 512 shadows, no mist, half dust, max 60 fps
- *   LOW     no bloom, no shadows, no mist, light dust, max 60 fps, chunkier
+ *   LOW     no bloom, no shadows, no outlines, no mist, light dust, max 60 fps, chunkier
  *           game pixels (one step bigger: ~44% as many to draw) and a lighter
  *           terrain grid / less lineside grass — for slower machines
  *
@@ -37,12 +37,14 @@ export interface QualitySettings {
    * (see Game.applyQuality).
    */
   sceneryDetail: number;
+  /** The thin outlines around things (Engine's edge pass) */
+  outlines: boolean;
 }
 
 export const QUALITY_PRESETS: Record<QualityLevel, QualitySettings> = {
-  high:   { bloom: true,  shadowMapSize: 1024, mist: true,  dustAmount: 1,    fpsCap: 0,  pixelBoost: 0, sceneryDetail: 1 },
-  medium: { bloom: true,  shadowMapSize: 512,  mist: false, dustAmount: 0.5,  fpsCap: 60, pixelBoost: 0, sceneryDetail: 1 },
-  low:    { bloom: false, shadowMapSize: 0,    mist: false, dustAmount: 0.25, fpsCap: 60, pixelBoost: 1, sceneryDetail: 0.6 },
+  high:   { bloom: true,  shadowMapSize: 1024, mist: true,  dustAmount: 1,    fpsCap: 0,  pixelBoost: 0, sceneryDetail: 1, outlines: true },
+  medium: { bloom: true,  shadowMapSize: 512,  mist: false, dustAmount: 0.5,  fpsCap: 60, pixelBoost: 0, sceneryDetail: 1, outlines: true },
+  low:    { bloom: false, shadowMapSize: 0,    mist: false, dustAmount: 0.25, fpsCap: 60, pixelBoost: 1, sceneryDetail: 0.6, outlines: false },
 };
 
 const ORDER: QualityLevel[] = ['high', 'medium', 'low'];

@@ -44,10 +44,11 @@ import { RAILS } from './JobSession';
 import { hudLayersFor, HUD_LAYER_NAMES, type HudLayers } from './hudLayers';
 import { NextMarker, NEXT_COLOR } from './NextMarker';
 import { PromptBar } from '../ui/PromptBar';
-import { rebindText } from '../ui/keyGlyphs';
+import { keyFor, rebindText } from '../ui/keyGlyphs';
 import { leadingIcon } from '../ui/icons';
 import { money, feet, clock } from '../ui/format';
 import { jargonize, installJargonTooltips } from '../ui/glossary';
+import { eventTone } from '../ui/eventTone';
 import { applyRouteAccent, DEFAULT_ACCENT } from '../ui/routeAccent';
 import { uiSound } from '../audio/uiSound';
 
@@ -57,6 +58,14 @@ const SCALED_IDS = ['prompt-bar', 'tip-line', 'next-pill', 'section-banner', 'ki
 
 /** Show the revenue-train countdown even before its lesson once it's this close (s) */
 const DEADLINE_ALWAYS_UNDER = 60;
+
+/**
+ * Readouts are written to the page about 15 times a second, all in the same
+ * frame (see HudController.setText). Digits that change faster can't be read.
+ */
+const HUD_WRITE_MS = 64;
+
+type HudStyle = 'color' | 'height' | 'background' | 'fontWeight' | 'display';
 
 export class HudController {
   // Cached DOM elements (avoid per-frame getElementById)
@@ -152,14 +161,41 @@ export class HudController {
   }
 
   /**
-   * Set an element's text / style only if it changed. Writing the DOM every
-   * frame (even the same text) makes the browser redo style and layout work.
+   * Set a readout's text / style. Call it as often as you like: the newest
+   * value is kept, and written to the page with all the others a few times a
+   * second (writeReadouts), and only if it really changed.
+   *
+   * Why not straight away: any change to the page makes the browser redo
+   * style, layout and painting for that frame, and first wait until the
+   * previous frame has been handed over. With the speed or the distance
+   * ticking over in nearly every frame, that cost 1-3 ms of each one.
    */
   setText(el: HTMLElement, text: string): void {
-    if (el.textContent !== text) el.textContent = text;
+    this.newText.set(el, text);
   }
-  setStyle(el: HTMLElement, prop: 'color' | 'height' | 'background' | 'fontWeight' | 'display', value: string): void {
-    if (el.style[prop] !== value) el.style[prop] = value;
+  setStyle(el: HTMLElement, prop: HudStyle, value: string): void {
+    let styles = this.newStyle.get(el);
+    if (!styles) this.newStyle.set(el, styles = {});
+    styles[prop] = value;
+  }
+  private newText = new Map<HTMLElement, string>();
+  private newStyle = new Map<HTMLElement, Partial<Record<HudStyle, string>>>();
+  private lastWrite = 0;
+
+  /** Every frame: put the waiting readouts on the page, if it's time to */
+  private writeReadouts(): void {
+    const now = performance.now();
+    if (now - this.lastWrite < HUD_WRITE_MS) return;
+    this.lastWrite = now;
+    for (const [el, text] of this.newText) if (el.textContent !== text) el.textContent = text;
+    for (const [el, styles] of this.newStyle) {
+      for (const prop in styles) {
+        const value = styles[prop as HudStyle]!;
+        if (el.style[prop as HudStyle] !== value) el.style[prop as HudStyle] = value;
+      }
+    }
+    this.newText.clear();
+    this.newStyle.clear();
   }
 
   /**
@@ -193,6 +229,7 @@ export class HudController {
 
   /** Every frame: the prompt bar and the NEXT flag (hidden when not playing) */
   private tick(dt: number): void {
+    this.writeReadouts();
     const g = this.game;
     const playing = this.playing;
     if (!playing || !g.world.track) {
@@ -216,24 +253,15 @@ export class HudController {
       nextAhead = g.track.sectionOffset + this.nextTarget * GAME_SECTION_LENGTH - pos;
       if (nextAhead < 0) { nextBehind = true; nextAhead = Math.abs(nextAhead); }
     }
-    // "Back up for another pass" (Backspace) is worth offering when you're
-    // not grinding and an unfinished section is behind the stones: you're
-    // partway into it, or just drove off its end (same reach as
-    // GrindingController.startRepeat: up to 25 m past the end)
-    let canBackUp = false;
-    if (!g.isGrinding && Math.abs(g.grinderSpeed) < 3) {
-      const start = (i: number) => g.track.sectionOffset + i * GAME_SECTION_LENGTH;
-      if (onUnfinished && pos - start(sec) > 4) canBackUp = true;
-      else if (sec < 0 || s.segmentCompleted[sec]) {
-        const behind = g.track.getSectionIndex(pos - 25);
-        canBackUp = behind >= 0 && behind !== sec && !s.segmentCompleted[behind] && (s.segmentPasses[behind] || 0) > 0;
-      }
-    }
+    // "Turn around for another pass" (Backspace): GrindingController knows
+    // when that leads somewhere useful
+    const turnUseful = g.grinding.turnUseful;
     g.guidedTutorial.device = g.input.lastDevice;
     // A hint or the guided tutorial is already telling you what to press
     this.promptBar.hiddenBy = g.hints.showing || g.guidedTutorial.active;
     this.promptBar.update({
-      playing, grinding: g.isGrinding, speed: g.grinderSpeed, onUnfinished, nextAhead, nextBehind, canBackUp,
+      // (while the train turns around the stones are up, but you're still grinding)
+      playing, grinding: g.isGrinding || g.grinding.turning, speed: g.grinderSpeed, onUnfinished, nextAhead, nextBehind, turnUseful,
       stoneLife: g.stoneLife, wearOn: s.features.wearAndHold, eventText: this.eventText, device: g.input.lastDevice,
     });
     this.nextMarker.update(dt, g.track, this.nextTarget, pos, true, NEXT_COLOR);
@@ -303,7 +331,7 @@ export class HudController {
     this.setText(this.speedValue, speedMph.toFixed(1));
 
     this.setText(this.heatValue, `${g.stoneHeat.toFixed(0)}%`);
-    this.setStyle(this.heatFill, 'height', `${g.stoneHeat.toFixed(1)}%`);
+    this.setStyle(this.heatFill, 'height', `${g.stoneHeat.toFixed(0)}%`); // (the gauge is 56 px tall: 1% is half a pixel)
     this.setStyle(this.heatFill, 'background', g.stoneHeat > 80 ? 'var(--ui-red)' :
       g.stoneHeat > 60 ? 'var(--ui-accent)' : 'var(--ui-green)');
     // Hot cut sweet spot (#50): the 60-80% band glows hard and "HOT CUT"
@@ -316,9 +344,11 @@ export class HudController {
     }
 
     // Grind status (cached elements)
-    const dotClass = g.isGrinding ? (g.overheatWarning ? 'dot red' : 'dot orange') : 'dot green';
+    const still = Math.abs(g.grinderSpeed) < 0.1;
+    const dotClass = g.isGrinding ? (g.overheatWarning ? 'dot red' : 'dot orange') : still ? 'dot' : 'dot green';
     if (this.grindDotEl.className !== dotClass) this.grindDotEl.className = dotClass;
-    this.setText(this.grindStatusEl, g.isGrinding ? (g.overheatWarning ? 'OVERHEAT' : 'GRINDING') : 'DRIVING');
+    this.setText(this.grindStatusEl, g.isGrinding ? (g.overheatWarning ? 'OVERHEAT' : 'GRINDING')
+      : g.grinding.turning ? 'TURNING' : g.grinding.cruising ? 'CRUISING' : still ? 'STOPPED' : g.grinderSpeed < 0 ? 'REVERSING' : 'DRIVING');
 
     // Both rails always active
     this.setStyle(this.leftRailLabel, 'color', 'var(--route-accent)');
@@ -355,6 +385,7 @@ export class HudController {
     if (n < 2) { el.style.opacity = '0'; return; }
     el.style.opacity = '1';
     el.textContent = `COMBO ${n}  ×${s.combo.multiplier.toFixed(2).replace(/\.?0+$/, '')}${s.savers.savers ? `  · ${s.savers.savers} SAVER${s.savers.savers > 1 ? 'S' : ''}` : ''}`;
+    el.dataset.text = el.textContent; // (for its "in the groove" glow: index.html)
     el.style.color = n >= 5 ? '#ff66ff' : '#ffaa00';
     // little pop (transform only: cheap)
     el.animate([{ transform: 'translateX(-50%) scale(1.25)' }, { transform: 'translateX(-50%) scale(1)' }], { duration: 220 });
@@ -415,6 +446,7 @@ export class HudController {
       const esc = rebindText(rest, this.game.input.lastDevice)
         .replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
       el.innerHTML = `${icon}<span>${jargonize(esc)}</span>`;
+      el.className = eventTone(text); // red only when it's urgent
     }
     el.style.opacity = text ? '1' : '0';
   }
@@ -473,6 +505,9 @@ export class HudController {
     const key = kind ?? '';
     if (key === this.defectHintKey) return;
     this.defectHintKey = key;
+    // (nothing to say: hide the pill itself too)
+    const pill = document.getElementById('defect-hint');
+    if (pill) pill.style.visibility = key ? 'visible' : 'hidden';
     const name = document.getElementById('defect-name');
     const tip = document.getElementById('defect-tip');
     if (!name || !tip) return;
@@ -528,6 +563,7 @@ export class HudController {
       'Untouched sections keep wearing as traffic runs — do not leave the worst for last.',
       'Green fill on the profile means your stone is right on the hump. Red means it\'s on good metal.',
       'Follow the NEXT flag: it marks the start of the section to fix next.',
+      `The stones cut both ways. Near the end of a section, press <b>${keyFor('backspace', this.game.input.lastDevice)}</b> to grind straight back.`,
     ];
     const route = document.getElementById('loading-route');
     const text = document.getElementById('loading-text');

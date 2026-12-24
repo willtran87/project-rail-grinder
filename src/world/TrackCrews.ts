@@ -9,13 +9,14 @@
  *   BROKEN RAIL a red flag and a glowing crack on the rail: the consist must
  *               stop short of it and wait while it's welded.
  *
- * Low-poly figures built from boxes, merged per figure (see bakeStatic).
+ * The people themselves come from figures.ts, merged per figure (see bakeStatic).
  */
 
 import * as THREE from 'three';
 import type { RailTrack } from '../rail/RailTrack';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
 import { groundHeightAt } from './Terrain';
+import { addArm, addFigure, SHOULDER } from './figures';
 
 /** Work-zone speed limit (m/s) — about 8 mph */
 export const WORK_ZONE_SPEED = 3.6;
@@ -36,6 +37,7 @@ export class TrackCrews {
     stripe: new THREE.MeshStandardMaterial({ color: 0xe8f0c8, emissive: 0xc8d8a0, emissiveIntensity: 0.35 }),
     pants: new THREE.MeshStandardMaterial({ color: 0x2a3550, roughness: 0.9 }),
     skin: new THREE.MeshStandardMaterial({ color: 0xc08a64, roughness: 0.8 }),
+    shoes: new THREE.MeshStandardMaterial({ color: 0x2a2420, roughness: 0.9 }),
     hat: new THREE.MeshStandardMaterial({ color: 0xffe040, roughness: 0.4 }),
     flag: new THREE.MeshStandardMaterial({ color: 0xff2020, emissive: 0x400000, side: THREE.DoubleSide }),
     pole: new THREE.MeshStandardMaterial({ color: 0x777777 }),
@@ -73,23 +75,18 @@ export class TrackCrews {
     const root = new THREE.Group();
     const body = new THREE.Group();
     const m = this.mats;
-    this.box(body, 0.16, 0.8, 0.18, m.pants, -0.12, 0.4, 0);
-    this.box(body, 0.16, 0.8, 0.18, m.pants, 0.12, 0.4, 0);
-    this.box(body, 0.48, 0.62, 0.28, m.vest, 0, 1.12, 0);
-    this.box(body, 0.5, 0.06, 0.3, m.stripe, 0, 1.0, 0);
-    this.box(body, 0.5, 0.06, 0.3, m.stripe, 0, 1.25, 0);
-    this.box(body, 0.22, 0.24, 0.22, m.skin, 0, 1.58, 0);
-    this.box(body, 0.3, 0.1, 0.3, m.hat, 0, 1.74, 0);
-    this.box(body, 0.13, 0.58, 0.15, m.vest, -0.31, 1.12, 0); // left arm (still)
+    addFigure(body, { top: m.vest, legs: m.pants, skin: m.skin, shoes: m.shoes, stripes: m.stripe,
+      hat: { material: m.hat, kind: 'hard hat' } });
     bakeStatic(body, { vertexMaterial: this.vmat });
     root.add(body);
     // Right arm pivots at the shoulder so it can wave
     const arm = new THREE.Group();
-    arm.position.set(0.31, 1.4, 0);
-    this.box(arm, 0.13, 0.58, 0.15, m.vest, 0, -0.29, 0);
+    arm.position.set(SHOULDER.x, SHOULDER.y, 0);
+    addArm(arm, m.vest, m.vest, m.skin);
     if (flagman) {
-      this.box(arm, 0.03, 0.9, 0.03, m.pole, 0, -0.05, 0.1);
-      this.box(arm, 0.02, 0.3, 0.42, m.flag, 0, 0.3, 0.32);
+      // The flag is held in the hand (it points up when the arm does)
+      this.box(arm, 0.03, 0.75, 0.03, m.pole, 0, -0.8, 0.03);
+      this.box(arm, 0.02, 0.3, 0.42, m.flag, 0, -1.02, 0.25);
     }
     bakeStatic(arm, { vertexMaterial: this.vmat });
     root.add(arm);
@@ -184,7 +181,7 @@ export class TrackCrews {
         w.root.userData.back = (w.root.userData.back ?? 0) + (target - (w.root.userData.back ?? 0)) * k;
         // step back away from the track (local +x faces the track after the turn)
         w.root.children[0].position.x = -w.root.userData.back * 1.3;
-        w.arm.position.x = 0.31 - w.root.userData.back * 1.3;
+        w.arm.position.x = SHOULDER.x - w.root.userData.back * 1.3;
         w.arm.rotation.z = near ? 2.4 + Math.sin(this.time * 7 + w.phase) * 0.45 : 0;
       }
     }

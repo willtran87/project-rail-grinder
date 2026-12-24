@@ -67,7 +67,8 @@ number of draw calls. That causes the 8–12 ms stutters.
   render resolution. Cutting triangles would cost looks for no measurable gain.
 - **Memory leaks:** none found across job reloads.
 - **Download size:** ~340 KB gzipped (Three.js about half). That is reasonable
-  for a web game, and splitting it would only save a little on first load.
+  for a web game. (Splitting it was left out here as "only a little" gain.
+  Round 3 did it after all: the title screen no longer waits for any of it.)
 
 ## Results (all 7 routes, High, same machine, profiler off)
 
@@ -138,3 +139,93 @@ At normal speed on this PC, two jobs ran about 7,300 frames each, with 3 and
 - The first 2–3 frames of play are still slow on a slow CPU.
 - The hit-stop and slow-motion when a section is finished are on purpose. They
   are switched off by the Reduced motion setting.
+
+## Round 3: smoothness ("feels bad for how little is going on")
+
+**How it was measured:** `npm run feel` plays the finished build in a full
+browser at 2560×1440 and 60 Hz, with real clicks, and reads Chrome's own
+trace. That shows what `npm run perf` can't: frames shown late, uneven motion,
+and the browser's work on the HUD.
+
+**What we found:**
+- Average speed was fine (about 6 ms of work in a 16.7 ms frame). What felt bad was *when*
+  things happened.
+- Each frame's time step was measured when the code ran, not when the screen
+  refreshed, so the train moved in uneven steps even at a steady 60 fps.
+- Camera shake used a new random offset every frame: a buzz, not a shake.
+- 70-100 ms freezes just after START and as grinding began were the *browser*
+  building shaders of its own, the first time it drew each kind of HUD panel.
+- Turning quality down with G (or automatically) recompiled ~50 shaders
+  mid-job, on exactly the machines that were already struggling. Each new job
+  recompiled 26 it had only just thrown away.
+
+**Fixes:**
+1. `core/framePacing.ts`: time steps come from the screen's refresh times. A frame
+   cap draws every Nth refresh, so it stays even on 120/144 Hz screens.
+2. `ui/warmHud.ts`: every HUD part is drawn once, unseen, while the job menu
+   is up.
+3. `Engine.keepShaders`, `gpuFinished`, `setShadows`: shaders are kept between
+   jobs, the loading screen waits until the graphics card is really done, and
+   shadows can be turned off mid-job without recompiling.
+4. HUD readouts are written together ~15 times a second. The rail profiles and
+   the track map are drawn off the page, then copied over. Pulsing glows
+   animate opacity, not the shadow.
+5. The camera shake is a smooth wobble that fades out.
+6. The game is split into `title`, `three`, `world`, `ui` and `game` files
+   (`chunkFor` in `vite.config.ts`).
+
+**Result (prairie job, High, 10 s of driving and grinding; 3 runs before, 4 after;
+Blender was using the same graphics card):**
+
+| | before | after |
+|---|---|---|
+| worst frame | 100-117 ms | 33-50 ms |
+| late frames (of ~600) | 7, 7, 57 | 1, 5, 9, 23 |
+| uneven motion, typical / worst 5% | 1.2-1.8% / 13-44% | 0% / 0% |
+| camera jitter while grinding | 19-22 mm | 4 mm |
+| browser's work on the HUD, per frame | 0.9 ms | 0.5 ms |
+| shaders compiled when quality drops to Low | 48-54 | 0 |
+| shaders compiled for a second job | 26-27 | 1-2 |
+| code downloaded before the title shows (zipped) | ~340 KB | ~24 KB |
+| first job's loading screen | 1.6-1.7 s | 1.6-1.7 s |
+
+**What's still there:**
+- A 4x slower CPU still runs High at about 13 fps, before and after. Nearly
+  all of that is Three.js preparing ~170 draw calls. The Low preset helps.
+- One browser stall of ~25 ms is left the first time the heat readout changes.
+- `npm run visual` used to fail on the prairie and rain scenes now and then, because the
+  scenery landed differently each run. It now restarts the random numbers before each scene.
+
+**The play-test bot** got one fix: at 8x speed it could rock back and forth
+for minutes instead of stopping (one frame of braking overshot zero). The old
+uneven time steps shook it loose by luck. It now lets go and coasts to a stop. With the
+same bot, old and new code play alike. The gate still misses a limit by a little
+on some runs, with the old code as well.
+
+## Round 4: the art round (December 2026)
+
+New sky, light, plants, train paint, menus and title picture (see "Art Style" in
+`src/README.md`). What it costs, measured against the end of Round 3 (High, 1920x1080):
+
+| | Round 3 | with the new art |
+|---|---|---|
+| graphics card time per frame, prairie (middle value) | 2.9 ms | 3.2 ms |
+| graphics card time per frame, forest (middle value) | 3.7 ms | 4.0 ms |
+| page's real processor time per frame, prairie (2 comparisons) | 14.4, 14.9 ms | 14.5, 14.7 ms |
+| page's real processor time per frame, forest | 11.2 ms | 10.0 ms |
+| draw calls | 168-171 | 163-166 |
+| uneven motion | 0% | 0% |
+| shaders compiled during play | 0 | 0 |
+
+A frame at 60 fps has 16.7 ms, so about 0.3 ms more is safe. How it stays cheap:
+- Shading on plants and rocks is painted into their corners once, not worked out per pixel.
+- All grass is one draw call, all bushes another, and so on.
+- Outlines are part of the one full-screen pass the game already had. Low turns them off.
+- Menu pictures are painted once and kept. The title picture runs at 30 fps and stops
+  completely when the title closes.
+
+**Measuring fairly on a busy computer.** With other programs using every core, single
+`npm run feel` runs of either build can show a rough patch. On a computer with two
+processors, a page can even be 1.5x slower for a whole run because of where Windows put it.
+Open both builds, switch between them every 2 seconds, and compare the processor time each
+page really used (`SystemInfo.getProcessInfo` in the browser's debugging protocol).

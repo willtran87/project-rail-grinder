@@ -54,6 +54,8 @@ import { fadeOut } from './ScreenFade';
 import { feet } from './format';
 import { canFullscreen, fullscreenLabel, toggleFullscreen } from './Fullscreen';
 import { openCredits, type CreditsAudio } from './Credits';
+import { ROUTE_ACCENT } from './routeAccent';
+import { paintCard } from './sceneArt';
 
 /** Contracts finished before the career extras (mastery, ladder, museum…) are shown */
 export const META_UNLOCK_JOBS = 5;
@@ -389,13 +391,7 @@ export class JobSelect {
   constructor() {
     this.overlay = document.createElement('div');
     this.overlay.id = 'job-select';
-    this.overlay.style.cssText = `
-      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
-      background: linear-gradient(180deg, #0a0c14 0%, #141828 50%, #0a0c14 100%);
-      display: none; justify-content: center; align-items: flex-start;
-      z-index: 45; font-family: 'Inter', sans-serif; color: #fff;
-      overflow-y: auto; /* (top-aligned: centring cut off the top of tall pages) */
-    `;
+    // (its look is in index.html, under "Job menu")
     document.body.appendChild(this.overlay);
     this.bindSounds();
     // Keep the fullscreen button's label right (Esc also leaves fullscreen)
@@ -431,10 +427,24 @@ export class JobSelect {
     });
   }
 
+  /**
+   * A picture of a route, for a card (painted by paintArt once it's on the
+   * page). The numbers are its size in big pixels.
+   */
+  private art(region: Region, time: number, seed: number, w = 190, h = 62): string {
+    return `<canvas class="art" width="${w}" height="${h}" data-art="${region}|${time}|${seed}"></canvas>`;
+  }
+  private paintArt(): void {
+    this.overlay.querySelectorAll<HTMLCanvasElement>('canvas[data-art]').forEach((c) => {
+      const [region, time, seed] = c.dataset.art!.split('|');
+      paintCard(c, region as Region, Number(time), Number(seed));
+    });
+  }
+
   /** "Best ★★★☆☆ · RQI 92 · 4:31" for a completed job, or a not-yet-completed hint */
   private bestRecordHTML(record: JobRecord | undefined, jobId = ''): string {
     if (!record) {
-      return `<div style="margin-left: auto; color: #555;">Not completed yet</div>`;
+      return `<div style="margin-left: auto;">Not completed yet</div>`;
     }
     const stars = '★'.repeat(record.bestStars) + '☆'.repeat(5 - record.bestStars);
     const gm = loadGrades()[jobId];
@@ -632,8 +642,9 @@ export class JobSelect {
     const stats = loadStats();
     const streak = stats.lastDaily === todayKey() ? stats.dailyStreak : 0;
     const rnd = generateRoute(this.randomSeed, totalStars);
-    const card = `background: rgba(255,170,0,0.06); border: 1px solid rgba(255,170,0,0.3); border-radius: 8px;
-      padding: 14px 16px; cursor: pointer;`;
+    /** The picture on top of a card, and the start of the card's text */
+    const top = (job: { region: Region; timeOfDay: number; seed?: number; id: string }) =>
+      `<div class="card-art">${this.art(job.region, job.timeOfDay, (job.seed ?? hashSeed(job.id)) % 997, 190, 44)}</div><div class="card-text">`;
     const ev = currentEvent();
     const evDone = loadEventRewards().includes(ev.livery.id);
     const ladder = this.ladder(totalStars);
@@ -643,49 +654,48 @@ export class JobSelect {
     const quick = JobSelect.quickShiftJob(totalStars);
     const qRec = records[quick.id];
     return `
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; margin-bottom: 16px;">
-        <div data-mode="quick" style="${card} border-color: rgba(125,255,138,0.45); background: rgba(125,255,138,0.05);">
-          <div style="font-size: 10px; letter-spacing: 3px; color: #7dff8a;">QUICK SHIFT · 3–4 MIN</div>
-          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${quick.name.replace('Quick Shift — ', '')}</div>
-          <div style="font-size: 11px; color: #888; margin-top: 2px;">${quick.location} · ${quick.sections} sections · light damage</div>
-          <div style="font-size: 11px; color: #aaa; margin-top: 6px;">${qRec ? `Today's best: <span style="color:#ffdd00">${'★'.repeat(qRec.bestStars)}</span>`
+      <div class="card-grid">
+        <div data-mode="quick" class="mode-card" style="--c: #7dff8a;">${top(quick)}
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #7dff8a;">QUICK SHIFT · 3–4 MIN</div>
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${quick.name.replace('Quick Shift — ', '')}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 2px;">${quick.location} · ${quick.sections} sections · light damage</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 6px;">${qRec ? `Today's best: <span style="color:#ffdd00">${'★'.repeat(qRec.bestStars)}</span>`
             : 'No fires, crews or breakdowns: just you and the rail. Good for a short break or for practice.'}</div>
-        </div>
-        ${veteran ? `<div data-mode="event" style="${card} border-color: rgba(255,120,200,0.5); background: rgba(255,120,200,0.06);">
-          <div style="font-size: 10px; letter-spacing: 3px; color: #ff88cc;">SEASONAL EVENT · ${ev.name.toUpperCase()}</div>
-          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${evRoute.name.split(' — ')[1] ?? evRoute.name}</div>
-          <div style="font-size: 11px; color: #888; margin-top: 2px;">${evRoute.location} · ${evRoute.sections} sections · pay ×${ev.pay}</div>
-          <div style="font-size: 11px; color: #bbb; margin-top: 6px;">${ev.blurb}</div>
+        </div></div>
+        ${veteran ? `<div data-mode="event" class="mode-card" style="--c: #ff88cc;">${top(evRoute)}
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #ff88cc;">SEASONAL EVENT · ${ev.name.toUpperCase()}</div>
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${evRoute.name.split(' — ')[1] ?? evRoute.name}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 2px;">${evRoute.location} · ${evRoute.sections} sections · pay ×${ev.pay}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 6px;">${ev.blurb}</div>
           <div style="font-size: 11px; margin-top: 6px; color: ${evDone ? '#7dff8a' : '#ffcc77'};">${evDone ? `✓ Earned: ${ev.livery.name} paint + ${ev.find.name}`
             : `3★ or better earns <b>${ev.livery.name}</b> paint and a museum find (this season only)`}</div>
-        </div>
-        <div style="${card} cursor: default; border-color: rgba(125,255,138,0.35); background: rgba(125,255,138,0.04);">
-          <div style="font-size: 10px; letter-spacing: 3px; color: #7dff8a;">WEEKLY LADDER · ${ladder.week}</div>
-          <div style="font-size: 11px; color: #aaa; margin: 4px 0 6px;">Beat your own best pay on each route this week</div>
+        </div></div>
+        <div class="mode-card" style="--c: #7dff8a; cursor: default;"><div class="card-text">
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #7dff8a;">WEEKLY LADDER · ${ladder.week}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin: 4px 0 6px;">Beat your own best pay on each route this week</div>
           ${ladder.routes.map((id) => { const j = JOBS.find((x) => x.id === id); const best = loadBoard(id)[0]; const done = ladder.done.includes(id);
             return `<div style="font-size: 12px; margin: 3px 0; color: ${done ? '#7dff8a' : '#ddd'};">${done ? '✓' : '○'} ${j ? j.name.split(' — ')[0] : id}
               <span style="color:#888; font-size: 11px;">${done ? 'done' : best ? `beat ${formatMoney(best.score)}` : 'finish it once'}</span></div>`; }).join('')}
           <div style="font-size: 11px; color: #ffcc77; margin-top: 6px;">${formatMoney(LADDER_RUNG_PAY)} a rung · all three +${formatMoney(LADDER_TOP_PAY)} and a streak saver</div>
-        </div>` : ''}
-        <div data-mode="daily" style="${card}">
-          <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00;">DAILY CONTRACT · ${todayKey()}</div>
-          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${daily.name.replace('Daily Contract — ', '')}</div>
-          <div style="font-size: 11px; color: #888; margin-top: 2px;">${daily.location} · ${daily.sections} sections · ${daily.difficulty}</div>
-          <div style="font-size: 11px; margin-top: 6px; color: #aaa;">
+        </div></div>` : ''}
+        <div data-mode="daily" class="mode-card">${top(daily)}
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #ffaa00;">DAILY CONTRACT · ${todayKey()}</div>
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${daily.name.replace('Daily Contract — ', '')}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 2px;">${daily.location} · ${daily.sections} sections · ${daily.difficulty}</div>
+          <div style="font-size: 12px; margin-top: 6px; color: #a8b0cc;">
             ${dRec ? `Today's best: <span style="color:#ffdd00">${'★'.repeat(dRec.bestStars)}</span> · RQI ${dRec.bestRQI.toFixed(0)}` : 'Same route for everyone today — set your best'}
             ${streak > 1 ? ` · <span style="color:#ff8844">🔥 ${streak}-day streak</span>` : ''}
           </div>
-        </div>
-        <div data-mode="random" style="${card}">
+        </div></div>
+        <div data-mode="random" class="mode-card">${top(rnd)}
           <div style="display:flex; justify-content: space-between; align-items: center;">
-            <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00;">RANDOM ROUTE</div>
-            <button data-reroll title="A different route" style="background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid #555;
-              border-radius: 4px; font-size: 11px; padding: 2px 8px; cursor: pointer;">↻ NEW</button>
+            <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #ffaa00;">RANDOM ROUTE</div>
+            <button class="btn" data-reroll title="A different route" style="padding: 3px 10px; font-size: 11px;">↻ NEW</button>
           </div>
-          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${rnd.name}</div>
-          <div style="font-size: 11px; color: #888; margin-top: 2px;">${rnd.location} · ${rnd.sections} sections · ${rnd.difficulty}
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${rnd.name}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 2px;">${rnd.location} · ${rnd.sections} sections · ${rnd.difficulty}
             · pays up to <span style="color:#44cc44">${formatMoney(jobPay(rnd.basePay, 5))}</span></div>
-          <div style="font-size: 11px; color: #777; margin-top: 6px;">Never the same twice — harder as your career grows</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 6px;">Never the same twice — harder as your career grows</div>
           ${veteran ? `<div style="display:flex; flex-wrap: wrap; gap: 4px; margin-top: 8px;">
             ${(Object.keys(MODIFIERS) as ModifierId[]).map((id) => { const on = this.selectedMods.includes(id); return `<button data-mod="${id}"
               title="${MODIFIERS[id].desc}" style="font-size: 10px; padding: 2px 6px; border-radius: 10px; cursor: pointer;
@@ -701,33 +711,32 @@ export class JobSelect {
             <button data-code-go style="font-size: 11px; padding: 4px 8px; border-radius: 4px; cursor: pointer; background: rgba(138,208,255,0.15);
               color: #8ad0ff; border: 1px solid #8ad0ff;">PLAY</button>
           </div>` : ''}
-        </div>
+        </div></div>
         ${!veteran ? '' : (() => {
           const w = weeklyChallenge();
           const wr = generateRoute(w.seed % 1000000000, totalStars + 6);
           const best = records[`weekly-${w.week}`];
-          return `<div data-mode="weekly" style="${card} border-color: rgba(138,208,255,0.4); background: rgba(138,208,255,0.05);">
-          <div style="font-size: 10px; letter-spacing: 3px; color: #8ad0ff;">WEEKLY CHALLENGE · ${w.week}</div>
-          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">${wr.name}</div>
-          <div style="font-size: 11px; color: #888; margin-top: 2px;">${wr.location} · ${wr.sections} sections · ${w.modifiers.map((m) => MODIFIERS[m].name).join(' + ')}</div>
-          <div style="font-size: 11px; margin-top: 6px; color: #aaa;">${best ? `Your best this week: <span style="color:#ffdd00">${'★'.repeat(best.bestStars)}</span>` : 'Same challenge for everyone all week'} · pay ×${modifierPay(w.modifiers)}</div>
-        </div>`;
+          return `<div data-mode="weekly" class="mode-card" style="--c: #8ad0ff;">${top(wr)}
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #8ad0ff;">WEEKLY CHALLENGE · ${w.week}</div>
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">${wr.name}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 2px;">${wr.location} · ${wr.sections} sections · ${w.modifiers.map((m) => MODIFIERS[m].name).join(' + ')}</div>
+          <div style="font-size: 12px; margin-top: 6px; color: #a8b0cc;">${best ? `Your best this week: <span style="color:#ffdd00">${'★'.repeat(best.bestStars)}</span>` : 'Same challenge for everyone all week'} · pay ×${modifierPay(w.modifiers)}</div>
+        </div></div>`;
         })()}
         ${!veteran ? '' : (() => {
           const h = loadLongHaul();
-          return `<div data-mode="longhaul" style="${card}">
-          <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00;">LONG HAUL · SHIFT ${h.shift + 1}/${LONG_HAUL_SHIFTS}</div>
-          <div style="font-size: 15px; font-weight: 600; margin-top: 4px;">Three-shift contract</div>
-          <div style="font-size: 11px; color: #888; margin-top: 2px;">${h.stars.length ? 'So far: ' + h.stars.map((s) => '★'.repeat(s)).join(' · ') : 'Longer routes, +20% pay'}</div>
-          <div style="font-size: 11px; color: #777; margin-top: 6px;">A weak shift leaves more damage for the next. Finish all three for a big bonus.</div>
-        </div>`;
+          return `<div data-mode="longhaul" class="mode-card"><div class="card-text">
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #ffaa00;">LONG HAUL · SHIFT ${h.shift + 1}/${LONG_HAUL_SHIFTS}</div>
+          <div style="font-size: 17px; font-weight: 700; margin-top: 4px;">Three-shift contract</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 2px;">${h.stars.length ? 'So far: ' + h.stars.map((s) => '★'.repeat(s)).join(' · ') : 'Longer routes, +20% pay'}</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin-top: 6px;">A weak shift leaves more damage for the next. Finish all three for a big bonus.</div>
+        </div></div>`;
         })()}
         <button data-practice title="A short test track: one section of each kind of damage, no deadline, no pay"
-          style="background: rgba(120,200,255,0.06); color: #cfe8ff; border: 1px solid rgba(120,200,255,0.3);
-          border-radius: 8px; padding: 14px; cursor: pointer; font-size: 12px; letter-spacing: 2px;">PRACTICE<br>YARD</button>
+          class="btn" style="border-radius: 12px; padding: 18px; font-size: 14px;">PRACTICE YARD<br><span style="font-size: 12px; font-weight: 500; letter-spacing: 0; color: #a8b0cc;">One section of each kind of damage. No deadline.</span></button>
 
       </div>
-      ${veteran ? '' : `<div style="text-align: center; font-size: 11px; color: #777; margin-bottom: 10px;">
+      ${veteran ? '' : `<div style="text-align: center; font-size: 12px; color: #a8b0cc; margin-bottom: 10px;">
         🔒 Seasonal events, the weekly ladder and challenge, the three-shift long haul and route codes open up after
         ${META_UNLOCK_JOBS} contracts (${stats.jobs}/${META_UNLOCK_JOBS})</div>`}`;
   }
@@ -746,8 +755,8 @@ export class JobSelect {
       achievements: Object.keys(got).length, dailies: s.dailies,
     };
     const current = selectedLivery();
-    const stat = (label: string, value: string) => `<div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07);
-      border-radius: 6px; padding: 10px 12px;"><div style="font-size: 10px; color: #888; letter-spacing: 1px;">${label}</div>
+    const stat = (label: string, value: string) => `<div style="background: #20284a; border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 6px; padding: 10px 12px;"><div style="font-size: 11px; color: #a8b0cc; letter-spacing: 1px;">${label}</div>
       <div style="font-size: 18px; font-weight: 600; margin-top: 2px;">${value}</div></div>`;
     const boards = JOBS.map((j) => {
       const b = loadBoard(j.id);
@@ -773,13 +782,12 @@ export class JobSelect {
     const small = 'font-size: 11px; color: #999; line-height: 1.6;';
 
     this.overlay.innerHTML = `
-      <div style="width: 100%; max-width: 900px; padding: 30px 20px; margin: 20px auto; box-sizing: border-box;">
+      <div class="menu-page" style="max-width: 980px;">
         <div style="display:flex; justify-content: space-between; align-items: center; margin-bottom: 18px; gap: 8px; flex-wrap: wrap;">
-          <div style="font-size: 24px; font-weight: 700; letter-spacing: 2px;">CAREER</div>
+          <div style="font-size: 32px; font-weight: 800; letter-spacing: -0.3px;">Career</div>
           <div style="display: flex; gap: 8px;">
-            <button data-credits style="background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid rgba(255,255,255,0.15); border-radius: 4px;
-              padding: 8px 14px; cursor: pointer; font-size: 12px;">CREDITS</button>
-            <button data-back style="background: var(--ui-accent, #e8a020); color: #000; border: none; border-radius: 4px; padding: 8px 18px; cursor: pointer; font-weight: 600;">BACK TO JOBS</button>
+            <button class="btn" data-credits>CREDITS</button>
+            <button class="btn on" data-back>BACK TO JOBS</button>
           </div>
         </div>
         ${sec('OVERVIEW', true)}
@@ -793,9 +801,9 @@ export class JobSelect {
           ${stat('S GRADES', String(s.sGrades))}
           ${stat('EARNED', formatMoney(s.totalEarned))}
         </div>
-        <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">BEST GRADES</div>
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">BEST GRADES</div>
         <div style="display:flex; gap: 10px; flex-wrap: wrap; margin-bottom: 22px;">
-          ${JOBS.map((j) => { const g = grades[j.id]; return `<div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 6px; padding: 8px 12px; font-size: 12px;">
+          ${JOBS.map((j) => { const g = grades[j.id]; return `<div style="background: #20284a; border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; padding: 8px 12px; font-size: 12px;">
             ${j.location} <b style="color:${g ? GRADE_COLORS[g.grade] : '#555'}; margin-left: 6px;">${g ? g.grade : '–'}</b> ${g?.medal ? MEDAL_ICON[g.medal] : ''}</div>`; }).join('')}
         </div>
         ${end}
@@ -806,7 +814,7 @@ export class JobSelect {
           ${RANKS.map((r, i) => { const here = rankNow.index; return `<div style="border: 1px solid ${i === here ? '#8ad0ff' : 'rgba(255,255,255,0.08)'};
             border-radius: 6px; padding: 8px 10px; opacity: ${i <= here ? 1 : 0.45}; min-width: 130px;">
             <div style="font-size: 12px; font-weight: 600; color: ${i === here ? '#8ad0ff' : '#ddd'};">${r.name}</div>
-            <div style="font-size: 10px; color: #888;">★ ${r.stars} · ${i === GRAND_RANK_INDEX ? 'unlocks the Grand Contract · ' : ''}${r.perk}</div></div>`; }).join('')}
+            <div style="font-size: 11px; color: #a8b0cc;">★ ${r.stars} · ${i === GRAND_RANK_INDEX ? 'unlocks the Grand Contract · ' : ''}${r.perk}</div></div>`; }).join('')}
         </div>
         <div style="${small}">${grand.completions > 0 ? `🏁 Grand Contract finished ${grand.completions}×. The line is yours.`
           : grandUnlocked(rankNow.index) ? `🏁 The Grand Contract is open: shift ${grand.shift + 1} of ${GRAND_SHIFTS.length} is on the Contracts tab.`
@@ -842,20 +850,20 @@ export class JobSelect {
           🔒 After ${META_UNLOCK_JOBS} contracts (${s.jobs}/${META_UNLOCK_JOBS}) this page adds route mastery, the weekly ladder, streak savers,
           login bonuses, customers, bounties, the museum and photo challenges.</div>`}
         ${sec('GRINDER PAINT')}
-        <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">PAINT SCHEMES</div>
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">PAINT SCHEMES</div>
         <div style="display:flex; gap: 10px; flex-wrap: wrap; margin-bottom: 22px;">
           ${LIVERIES.map((l) => { const ok = l.unlocked(progress); const sel = l.id === current.id; return `
             <div data-livery="${l.id}" data-ok="${ok}" title="${ok ? 'Paint the grinder' : 'Locked: ' + l.unlockText}" style="width: 118px; cursor: ${ok ? 'pointer' : 'not-allowed'};
               border: 2px solid ${sel ? '#ffaa00' : 'rgba(255,255,255,0.08)'}; border-radius: 6px; padding: 8px; opacity: ${ok ? 1 : 0.4};">
               <div style="height: 22px; border-radius: 3px; background: ${l.body}; box-shadow: inset 0 -6px 0 #${l.trim.toString(16).padStart(6, '0')};"></div>
               <div style="font-size: 11px; margin-top: 5px;">${l.name}</div>
-              <div style="font-size: 9px; color: #888;">${ok ? (sel ? 'IN USE' : 'Unlocked') : '🔒 ' + l.unlockText}</div></div>`; }).join('')}
+              <div style="font-size: 10px; color: #a8b0cc;">${ok ? (sel ? 'IN USE' : 'Unlocked') : '🔒 ' + l.unlockText}</div></div>`; }).join('')}
         </div>
         ${(() => {
           const paint = loadCustomPaint();
           const canCustom = rankFor(progress.stars).index >= 1;
           const evLiveries = EVENTS.filter((e) => loadEventRewards().includes(e.livery.id));
-          return `<div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">CUSTOM PAINT & NUMBER ${canCustom ? '' : '· 🔒 reach rank Operator'}</div>
+          return `<div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">CUSTOM PAINT & NUMBER ${canCustom ? '' : '· 🔒 reach rank Operator'}</div>
           <div style="display:flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 10px; opacity: ${canCustom ? 1 : 0.45};">
             <label style="font-size: 11px; color:#aaa;">Body <input type="color" data-paint="body" value="${paint.body}" ${canCustom ? '' : 'disabled'}></label>
             <label style="font-size: 11px; color:#aaa;">Trim <input type="color" data-paint="trim" value="${paint.trim}" ${canCustom ? '' : 'disabled'}></label>
@@ -867,36 +875,36 @@ export class JobSelect {
               background: ${current.id === 'custom' ? '#ffaa00' : 'rgba(255,170,0,0.15)'}; color: ${current.id === 'custom' ? '#000' : '#ffcc77'}; border: 1px solid #ffaa00;">
               ${current.id === 'custom' ? 'IN USE' : 'USE CUSTOM PAINT'}</button>
           </div>
-          <div style="font-size: 10px; color: #777; margin-bottom: 22px;">Your number and crew name go on the share card.</div>
-          ${evLiveries.length ? `<div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">EVENT PAINT</div>
+          <div style="font-size: 11px; color: #a8b0cc; margin-bottom: 22px;">Your number and crew name go on the share card.</div>
+          ${evLiveries.length ? `<div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">EVENT PAINT</div>
           <div style="display:flex; gap: 10px; flex-wrap: wrap; margin-bottom: 22px;">${evLiveries.map((e) => `<div data-livery="${e.livery.id}" data-ok="true"
             style="width: 118px; cursor: pointer; border: 2px solid ${current.id === e.livery.id ? '#ffaa00' : 'rgba(255,255,255,0.08)'}; border-radius: 6px; padding: 8px;">
             <div style="height: 22px; border-radius: 3px; background: ${e.livery.body}; box-shadow: inset 0 -6px 0 #${e.livery.trim.toString(16).padStart(6, '0')};"></div>
-            <div style="font-size: 11px; margin-top: 5px;">${e.livery.name}</div><div style="font-size: 9px; color: #888;">${e.name}</div></div>`).join('')}</div>` : ''}`;
+            <div style="font-size: 11px; margin-top: 5px;">${e.livery.name}</div><div style="font-size: 10px; color: #a8b0cc;">${e.name}</div></div>`).join('')}</div>` : ''}`;
         })()}
         ${end}
         ${veteran ? `${sec(`MUSEUM & PHOTO CHALLENGES · ${loadMuseum().length + loadPhotos().length}/${COLLECTIBLES.length + Object.keys(PHOTO_CHALLENGES).length}`)}
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 24px; margin-bottom: 10px;">
           <div>
-            <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">MUSEUM · ${loadMuseum().length}/${COLLECTIBLES.length}</div>
-            <div style="font-size: 10px; color: #777; margin-bottom: 6px;">Something glints by the rail? Look with camera 5 (grind) as you pass.</div>
+            <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">MUSEUM · ${loadMuseum().length}/${COLLECTIBLES.length}</div>
+            <div style="font-size: 11px; color: #a8b0cc; margin-bottom: 6px;">Something glints by the rail? Look with camera 5 (grind) as you pass.</div>
             ${COLLECTIBLES.map((c) => { const got = loadMuseum().includes(c.id); return `<div style="padding: 3px 0; font-size: 12px; opacity: ${got ? 1 : 0.4};">
-              ${got ? '🏺' : '·'} ${got ? c.name : '???'} ${got ? `<span style="font-size: 10px; color: #888;">— ${c.note}</span>` : ''}</div>`; }).join('')}
+              ${got ? '🏺' : '·'} ${got ? c.name : '???'} ${got ? `<span style="font-size: 11px; color: #a8b0cc;">— ${c.note}</span>` : ''}</div>`; }).join('')}
             ${EVENTS.filter((e) => loadEventRewards().includes(e.find.id)).map((e) => `<div style="padding: 3px 0; font-size: 12px; color: #ff88cc;">
-              ★ ${e.find.name} <span style="font-size: 10px; color: #888;">— ${e.find.note} (${e.name})</span></div>`).join('')}
+              ★ ${e.find.name} <span style="font-size: 11px; color: #a8b0cc;">— ${e.find.note} (${e.name})</span></div>`).join('')}
           </div>
           <div>
-            <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 8px;">PHOTO CHALLENGES · ${loadPhotos().length}/${Object.keys(PHOTO_CHALLENGES).length}</div>
-            <div style="font-size: 10px; color: #777; margin-bottom: 6px;">Press F for photo mode, K to take the picture.</div>
+            <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">PHOTO CHALLENGES · ${loadPhotos().length}/${Object.keys(PHOTO_CHALLENGES).length}</div>
+            <div style="font-size: 11px; color: #a8b0cc; margin-bottom: 6px;">Press F for photo mode, K to take the picture.</div>
             ${Object.entries(PHOTO_CHALLENGES).map(([id, p]) => { const got = loadPhotos().includes(id as never); return `<div style="padding: 3px 0; font-size: 12px; opacity: ${got ? 1 : 0.55};">
-              ${got ? '📸' : '·'} ${p.name} <span style="font-size: 10px; color: #888;">— ${p.how} (${formatMoney(p.reward)})</span></div>`; }).join('')}
+              ${got ? '📸' : '·'} ${p.name} <span style="font-size: 11px; color: #a8b0cc;">— ${p.how} (${formatMoney(p.reward)})</span></div>`; }).join('')}
           </div>
         </div>
         ${end}` : ''}
         ${sec(`ACHIEVEMENTS · ${Object.keys(got).length}/${ACHIEVEMENTS.length}`)}
             ${ACHIEVEMENTS.map((a) => `<div style="padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04); opacity: ${got[a.id] ? 1 : 0.45};">
               <span style="font-size: 12px;">${got[a.id] ? '🏆' : '·'} ${a.name}</span>
-              <span style="font-size: 10px; color: #888;"> — ${a.description}</span></div>`).join('')}
+              <span style="font-size: 11px; color: #a8b0cc;"> — ${a.description}</span></div>`).join('')}
         ${end}
         ${sec('LEADERBOARDS (THIS COMPUTER)')}
             ${boards}
@@ -1014,26 +1022,24 @@ export class JobSelect {
   private depotHTML(money: number): string {
     const d = loadDepot();
     // (not `disabled` when you can't afford it: the click plays the "error" sound instead)
-    const btn = (attr: string, label: string, enabled: boolean) => `<button ${attr} data-afford="${enabled}" aria-disabled="${!enabled}" style="margin-top: 8px; font-size: 11px;
-      padding: 6px 12px; border-radius: 4px; cursor: ${enabled ? 'pointer' : 'default'}; border: 1px solid ${enabled ? '#ffaa00' : '#444'};
-      background: ${enabled ? 'rgba(255,170,0,0.15)' : 'transparent'}; color: ${enabled ? '#ffcc77' : '#777'};">${label}</button>`;
+    const btn = (attr: string, label: string, enabled: boolean) => `<button ${attr} class="btn${enabled ? ' on' : ''}" data-afford="${enabled}" aria-disabled="${!enabled}" style="margin-top: 10px;">${label}</button>`;
     return `
-      <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin: 4px 0 10px;">MACHINES</div>
+      <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin: 4px 0 10px;">MACHINES</div>
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; margin-bottom: 22px;">
         ${(Object.keys(MACHINES) as MachineId[]).map((id) => { const m = MACHINES[id]; const owned = d.machines.includes(id); const active = d.active === id;
-          return `<div style="background: rgba(255,255,255,0.03); border: 1px solid ${active ? '#ffaa00' : 'rgba(255,255,255,0.08)'}; border-radius: 8px; padding: 14px;">
+          return `<div style="background: #20284a; border: 1px solid ${active ? '#ffaa00' : 'rgba(255,255,255,0.12)'}; border-radius: 12px; padding: 14px;">
             <div style="font-size: 15px; font-weight: 600;">${m.name} ${active ? '<span style="font-size: 10px; color: #ffaa00;">IN SERVICE</span>' : ''}</div>
-            <div style="font-size: 12px; color: #999; margin-top: 4px;">${m.desc}</div>
+            <div style="font-size: 13px; color: #b4bbd6; margin-top: 4px;">${m.desc}</div>
             ${active ? '' : owned ? btn(`data-machine="${id}"`, 'PUT IN SERVICE', true) : btn(`data-machine="${id}"`, `BUY ${formatMoney(m.cost)}`, money >= m.cost)}
           </div>`; }).join('')}
       </div>
-      <div style="font-size: 11px; letter-spacing: 3px; color: #888; margin-bottom: 10px;">CREW</div>
+      <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 10px;">CREW</div>
       <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px;">
         ${(Object.keys(CREW) as CrewId[]).map((id) => { const c = CREW[id]; const hired = d.crew.includes(id);
-          return `<div style="background: rgba(255,255,255,0.03); border: 1px solid ${hired ? 'rgba(125,255,138,0.4)' : 'rgba(255,255,255,0.08)'}; border-radius: 8px; padding: 14px;">
+          return `<div style="background: #20284a; border: 1px solid ${hired ? 'rgba(125,255,138,0.4)' : 'rgba(255,255,255,0.12)'}; border-radius: 12px; padding: 14px;">
             <div style="font-size: 10px; letter-spacing: 2px; color: #8ad0ff;">${c.role.toUpperCase()}</div>
             <div style="font-size: 14px; font-weight: 600; margin-top: 2px;">${c.name}</div>
-            <div style="font-size: 12px; color: #999; margin-top: 4px;">${c.perk}</div>
+            <div style="font-size: 13px; color: #b4bbd6; margin-top: 4px;">${c.perk}</div>
             ${hired ? '<div style="margin-top: 8px; font-size: 11px; color: #7dff8a;">ON THE CREW</div>' : btn(`data-hire="${id}"`, `HIRE ${formatMoney(c.cost)}`, money >= c.cost)}
           </div>`; }).join('')}
       </div>`;
@@ -1042,7 +1048,7 @@ export class JobSelect {
   private upgradesHTML(career: CareerState): string {
     let html = `
       <div style="margin-top: 28px;">
-        <div style="font-size: 11px; color: rgba(255,170,0,0.6); letter-spacing: 6px; margin-bottom: 10px; text-align: center;">GRINDER UPGRADES</div>
+        <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 10px;">GRINDER UPGRADES</div>
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px;">`;
     for (const up of UPGRADES) {
       const level = career.upgrades[up.id];
@@ -1051,15 +1057,11 @@ export class JobSelect {
       const pips = '●'.repeat(level) + '○'.repeat(up.costs.length - level);
       const button = cost === null
         ? `<div style="color: #44cc44; font-size: 11px; font-weight: 600;">MAXED</div>`
-        : `<button class="buy-upgrade" data-upgrade="${up.id}" aria-disabled="${!canBuy}" style="
-            background: ${canBuy ? 'var(--ui-accent, #e8a020)' : 'rgba(255,255,255,0.06)'};
-            color: ${canBuy ? '#000' : '#666'}; border: none; border-radius: 4px;
-            padding: 6px 12px; font-size: 11px; font-weight: 600; cursor: ${canBuy ? 'pointer' : 'not-allowed'};
-          ">BUY ${formatMoney(cost)}</button>`;
+        : `<button class="btn buy-upgrade${canBuy ? ' on' : ''}" data-upgrade="${up.id}" aria-disabled="${!canBuy}">BUY ${formatMoney(cost)}</button>`;
       html += `
-        <div style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 14px;">
+        <div style="background: #20284a; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 14px;">
           <div style="font-size: 13px; font-weight: 600;">${up.name}</div>
-          <div style="font-size: 11px; color: #888; margin: 4px 0 8px;">${up.effect} per level</div>
+          <div style="font-size: 12px; color: #a8b0cc; margin: 4px 0 8px;">${up.effect} per level</div>
           <div style="display: flex; justify-content: space-between; align-items: center;">
             <span style="color: #e8a020; letter-spacing: 3px;">${pips}</span>
             ${button}
@@ -1080,13 +1082,13 @@ export class JobSelect {
     const st = loadGrand();
     const shift = GRAND_SHIFTS[Math.min(st.shift, GRAND_SHIFTS.length - 1)];
     const gold = '#ffd84a';
-    return `<div ${open ? 'data-mode="grand"' : ''} style="margin-bottom: 16px; border-radius: 10px; padding: 16px 18px;
+    return `<div ${open ? 'data-mode="grand"' : ''} style="margin-bottom: 18px; border-radius: 12px; padding: 18px 22px;
         cursor: ${open ? 'pointer' : 'default'}; border: 1px solid ${open ? gold : 'rgba(255,216,74,0.25)'};
         background: linear-gradient(90deg, rgba(255,216,74,${open ? 0.14 : 0.04}), rgba(255,216,74,0.02)); opacity: ${open ? 1 : 0.7};">
       <div style="font-size: 10px; letter-spacing: 3px; color: ${gold};">🏁 THE GRAND CONTRACT${st.completions ? ` · FINISHED ${st.completions}×` : ''}</div>
       ${open ? `<div style="font-size: 17px; font-weight: 700; margin-top: 4px;">Shift ${st.shift + 1} of ${GRAND_SHIFTS.length}: ${shift.name.split(' — ')[1]}</div>
         <div style="font-size: 12px; color: #bbb; margin-top: 4px; line-height: 1.5;">${shift.description}</div>
-        <div style="font-size: 11px; color: #888; margin-top: 6px;">Kansas → Montana → the Pacific · ${shift.sections} sections ·
+        <div style="font-size: 12px; color: #a8b0cc; margin-top: 6px;">Kansas → Montana → the Pacific · ${shift.sections} sections ·
           ${st.stars.length ? 'so far ' + st.stars.map((s) => '★'.repeat(s)).join(' · ') : 'a weak shift leaves more damage for the next'}
           · pays up to <span style="color:#44cc44">${formatMoney(jobPay(shift.basePay, 5))}</span> + a big bonus at the end</div>`
       : `<div style="font-size: 13px; color: #bbb; margin-top: 4px;">The last job of your career: one long haul from Kansas to the Pacific.
@@ -1146,112 +1148,91 @@ export class JobSelect {
       const nextJob = JOBS.filter((j) => j.starsToUnlock > totalStars).sort((a, b) => a.starsToUnlock - b.starsToUnlock)[0];
       const starNext = nextJob ? `${nextJob.starsToUnlock - totalStars}★ to ${nextJob.name.split(' — ')[0]}`
         : rank.next ? `${rank.next.stars - totalStars}★ to ${rank.next.name}` : 'top rank';
-      // (flex 1 1 96px: three side by side even on a phone, each up to 230 px wide)
-      const chip = (color: string) => `display: flex; flex-direction: column; align-items: center; flex: 1 1 96px; max-width: 230px;
-        min-width: 0; padding: 8px 10px; text-align: center;
-        border-radius: 8px; cursor: pointer; font-family: inherit; color: ${color}; background: rgba(255,255,255,0.04);
-        border: 1px solid ${color}55;`;
-      const sub = 'font-size: 10px; font-weight: 500; color: #999; letter-spacing: 1px; margin-top: 2px;';
-      const corner = `background: rgba(255,255,255,0.08); color: #ddd; border: 1px solid rgba(255,255,255,0.15);
-        border-radius: 4px; padding: 6px 12px; font-size: 11px; cursor: pointer;`;
       let html = `
-        <div style="width: 100%; max-width: 900px; padding: 20px 16px 30px; margin: 10px auto; box-sizing: border-box;">
-          <div style="text-align: center; margin-bottom: 18px;">
-            <div style="display: flex; justify-content: flex-end; gap: 6px; margin-bottom: 4px;">
-              ${canFullscreen() ? `<button data-fullscreen style="${corner}">${fullscreenLabel()}</button>` : ''}
-              <button data-settings style="${corner}">⚙ SETTINGS</button>
+        <div class="menu-page">
+          <div class="menu-head">
+            <div>
+              <div class="kicker">STAYING ON TRACK</div>
+              <h1>Available jobs</h1>
             </div>
-            <div style="font-size: 11px; color: rgba(255,170,0,0.6); letter-spacing: 6px; margin-bottom: 6px;">SELECT CONTRACT</div>
-            <div style="font-size: 28px; font-weight: 700; letter-spacing: 2px;">AVAILABLE JOBS</div>
             <!-- The three things to keep track of: money (Shop), stars (unlocks + rank), career page -->
-            <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 12px;">
-              <button data-goto="shop" title="Money: spend it on upgrades, crew and machines in the Shop" style="${chip('#44cc44')}">
-                <span style="font-size: 16px; font-weight: 700;">${formatMoney(career.money)}</span><span style="${sub}">MONEY · SHOP</span></button>
-              <button data-goto="contracts" title="Stars: your best result on each contract. They unlock contracts and raise your rank (${rank.rank.name}: ${rank.rank.perk})"
-                style="${chip('#ffdd00')}"><span style="font-size: 16px; font-weight: 700;">★ ${totalStars}</span>
-                <span style="${sub}">${rank.rank.name.toUpperCase()} · ${starNext}</span></button>
-              <button data-goto="career" title="Stats, rank, paint, achievements${stats.jobs >= META_UNLOCK_JOBS ? ', mastery, museum and more' : ''}"
-                style="${chip('#8ad0ff')}"><span style="font-size: 16px; font-weight: 700;">CAREER</span><span style="${sub}">${stats.jobs} CONTRACTS DONE</span></button>
+            <div class="menu-chips">
+              <button class="menu-chip" data-goto="shop" title="Money: spend it on upgrades, crew and machines in the Shop" style="--c: #6ee07a;">
+                <b>${formatMoney(career.money)}</b><span>Money · Shop</span></button>
+              <button class="menu-chip" data-goto="contracts" title="Stars: your best result on each contract. They unlock contracts and raise your rank (${rank.rank.name}: ${rank.rank.perk})"
+                style="--c: #ffd84a;"><b>★ ${totalStars}</b><span>${rank.rank.name} · ${starNext}</span></button>
+              <button class="menu-chip" data-goto="career" title="Stats, rank, paint, achievements${stats.jobs >= META_UNLOCK_JOBS ? ', mastery, museum and more' : ''}"
+                style="--c: #8ad0ff;"><b>Career</b><span>${stats.jobs} contracts done</span></button>
             </div>
-            ${stats.jobs < META_UNLOCK_JOBS ? `<div style="margin-top: 6px; font-size: 10px; color: #777;">
-              <span style="color:#44cc44">$</span> buys upgrades in the Shop ·
-              <span style="color:#ffdd00">★</span> (your best stars on each contract) unlocks contracts and raises your rank</div>` : ''}
-            ${(() => { const g = currentGoal(); return g ? `<div style="margin-top: 6px; font-size: 12px; color: #ffcc77;">NEXT GOAL: ${g}</div>` : ''; })()}
-            ${this.rankNote ? `<div style="margin-top: 6px; font-size: 13px; font-weight: 700; color: #8ad0ff;">▲ ${this.rankNote}</div>` : ''}
-            ${this.loginNote ? `<div style="margin-top: 6px; font-size: 12px; color: #7dff8a;">${this.loginNote}</div>` : ''}
-            ${session.jobs > 0 ? `<div style="margin-top: 6px; font-size: 11px; color: #999;">THIS SESSION: ${session.jobs} job${session.jobs > 1 ? 's' : ''}
+            <div style="display: flex; gap: 6px;">
+              ${canFullscreen() ? `<button class="btn" data-fullscreen>${fullscreenLabel()}</button>` : ''}
+              <button class="btn" data-settings>⚙ SETTINGS</button>
+            </div>
+          </div>
+          <div class="menu-notes">
+            ${this.rankNote ? `<div style="font-weight: 700; color: #8ad0ff;">▲ ${this.rankNote}</div>` : ''}
+            ${(() => { const g = currentGoal(); return g ? `<div style="color: #ffcc77;">Next goal: ${g}</div>` : ''; })()}
+            ${this.loginNote ? `<div style="color: #7dff8a;">${this.loginNote}</div>` : ''}
+            ${stats.jobs < META_UNLOCK_JOBS ? `<div><span style="color:#6ee07a">$</span> buys upgrades in the Shop ·
+              <span style="color:#ffd84a">★</span> (your best stars on each contract) unlocks contracts and raises your rank</div>` : ''}
+            ${session.jobs > 0 ? `<div>This session: ${session.jobs} job${session.jobs > 1 ? 's' : ''}
               · ${formatMoney(session.earned)} · ${session.perfects} perfect passes${session.achievements ? ` · ${session.achievements} achievement${session.achievements > 1 ? 's' : ''}` : ''}${session.collectibles ? ` · ${session.collectibles} find${session.collectibles > 1 ? 's' : ''}` : ''}</div>` : ''}
           </div>
           ${(() => { const r = JobSelect.recommend(); this.upNext = r.job; return `
-          <div data-upnext style="display:flex; align-items:center; gap: 16px; margin: 0 auto 18px; max-width: 640px; cursor: pointer;
-            background: linear-gradient(90deg, rgba(255,170,0,0.16), rgba(255,170,0,0.04)); border: 1px solid rgba(255,170,0,0.55);
-            border-radius: 10px; padding: 14px 18px;">
-            <div style="flex: 1; min-width: 0;">
-              <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00;">UP NEXT</div>
-              <div style="font-size: 17px; font-weight: 700; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${r.job.name}</div>
-              <div style="font-size: 12px; color: #ccc; margin-top: 2px;">${r.why}</div>
+          <div data-upnext class="hero">
+            ${this.art(r.job.region, r.job.timeOfDay, (r.job.seed ?? hashSeed(r.job.id)) % 997, 420, 72)}
+            <div class="hero-text">
+              <div style="flex: 1 1 260px; min-width: 0;">
+                <div class="kicker">UP NEXT</div>
+                <h2>${r.job.name}</h2>
+                <div style="font-size: 14px; color: #dfe3f2;">${r.why}</div>
+              </div>
+              <button data-upnext-go class="btn btn-primary">PLAY ▶</button>
             </div>
-            <button data-upnext-go style="background: #ffaa00; color: #000; border: none; border-radius: 6px; padding: 12px 22px;
-              font-size: 14px; font-weight: 700; letter-spacing: 2px; cursor: pointer;">PLAY ▶</button>
           </div>`; })()}
-          <div id="job-tabs" style="display: flex; gap: 6px; justify-content: center; margin-bottom: 18px; flex-wrap: wrap;">
+          <div id="job-tabs" class="menu-tabs">
             ${([['contracts', 'CONTRACTS'], ['modes', 'MORE WORK'], ['shop', 'SHOP'], ['career', 'CAREER']] as const).map(([id, name]) =>
-              `<button data-tab="${id}" style="font-size: 12px; letter-spacing: 2px; padding: 8px 16px; border-radius: 4px; cursor: pointer;
-                border: 1px solid rgba(255,170,0,0.4); background: ${this.tab === id ? '#ffaa00' : 'rgba(255,170,0,0.06)'};
-                color: ${this.tab === id ? '#000' : '#ffcc77'};">${name}</button>`).join('')}
+              `<button data-tab="${id}" class="${this.tab === id ? 'on' : ''}">${name}</button>`).join('')}
           </div>
           <div data-pane="modes" style="display: ${this.tab === 'modes' ? 'block' : 'none'};">${this.modesHTML(totalStars, records)}</div>
           <div data-pane="contracts" style="display: ${this.tab === 'contracts' ? 'block' : 'none'};">
           ${this.grandHTML(rank.index, unlockAll, stats.jobs)}
-          <div style="display: flex; justify-content: center; margin-bottom: 20px;">
-            <canvas id="us-map-canvas" width="600" height="320" style="
-              background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.06);
-              border-radius: 8px; max-width: 100%; height: auto;
-            "></canvas>
-          </div>
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px;">
+          <div class="card-grid">
       `;
 
       for (const job of JOBS) {
         const unlocked = unlockAll || isUnlocked(job.starsToUnlock, totalStars);
         const status = unlocked
           ? this.bestRecordHTML(records[job.id], job.id)
-          : `<div style="margin-left: auto; color: #aaa;">🔒 Needs ★ ${job.starsToUnlock} (you have ${totalStars})</div>`;
+          : '';
         html += `
-          <div class="job-card" data-job="${job.id}" data-locked="${unlocked ? 'no' : 'yes'}" style="
-            background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08);
-            border-radius: 8px; padding: 20px; cursor: ${unlocked ? 'pointer' : 'not-allowed'};
-            transition: all 0.2s; opacity: ${unlocked ? 1 : 0.45};
-          " ${unlocked ? `onmouseover="this.style.borderColor='rgba(232,160,32,0.5)';this.style.background='rgba(255,255,255,0.06)'"
-             onmouseout="this.style.borderColor='rgba(255,255,255,0.08)';this.style.background='rgba(255,255,255,0.03)'"` : ''}>
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px;">
-              <div>
-                <div style="font-size: 16px; font-weight: 600;">${job.name}</div>
-                <div style="font-size: 11px; color: #666; margin-top: 2px;">${job.location}</div>
+          <div class="job-card" data-job="${job.id}" data-locked="${unlocked ? 'no' : 'yes'}" style="--c: ${ROUTE_ACCENT[job.region]};">
+            <div class="card-art">
+              ${this.art(job.region, job.timeOfDay, hashSeed(job.id) % 997)}
+              <div class="card-tag" style="--t: ${job.difficultyColor};">${job.difficulty}</div>
+              ${unlocked ? '' : `<div class="card-lock">🔒 Needs ★ ${job.starsToUnlock} (you have ${totalStars})</div>`}
+            </div>
+            <div class="card-text">
+              <h3>${job.name}</h3>
+              <div style="font-size: 12px; font-weight: 600; color: var(--c); margin: 2px 0 8px;">${job.location}</div>
+              <div style="font-size: 13px; color: #b4bbd6; line-height: 1.5; margin-bottom: 12px;">${job.description}</div>
+              ${unlocked && records[job.id] && stats.jobs >= META_UNLOCK_JOBS ? this.variantsHTML(job.id) : ''}
+              <div class="card-facts">
+                <div><b>${feet(parseFloat(job.trackLength))}</b> track</div>
+                <div><b>${job.sections}</b> sections</div>
+                <div>pays up to <b style="color: #6ee07a;">${formatMoney(jobPay(job.basePay, 5))}</b></div>
+                ${status}
               </div>
-              <div style="
-                font-size: 10px; font-weight: 600; color: ${job.difficultyColor};
-                background: ${job.difficultyColor}18; border: 1px solid ${job.difficultyColor}40;
-                border-radius: 12px; padding: 3px 10px;
-              ">${job.difficulty}</div>
+              ${unlocked ? this.watchHTML(job.id) : ''}
             </div>
-            <div style="font-size: 12px; color: #888; line-height: 1.6; margin-bottom: 12px;">
-              ${job.description}
-            </div>
-            ${unlocked && records[job.id] && stats.jobs >= META_UNLOCK_JOBS ? this.variantsHTML(job.id) : ''}
-            <div style="display: flex; gap: 16px; font-size: 11px; color: #666; flex-wrap: wrap;">
-              <div><span style="color: #aaa;">${feet(parseFloat(job.trackLength))}</span> track</div>
-              <div><span style="color: #aaa;">${job.sections}</span> sections</div>
-              <div>pays up to <span style="color: #44cc44;">${formatMoney(jobPay(job.basePay, 5))}</span></div>
-              ${status}
-            </div>
-            ${unlocked ? this.watchHTML(job.id) : ''}
           </div>
         `;
       }
 
-      html += `</div></div><div data-pane="shop" style="display: ${this.tab === 'shop' ? 'block' : 'none'};">
-        <div style="text-align:center; font-size: 12px; color: #aaa; margin-bottom: 6px;">You have <b style="color:#44cc44">${formatMoney(career.money)}</b> to spend</div>
+      // The map fills the space left after the last card
+      html += `<div class="map-cell"><canvas id="us-map-canvas" width="1200" height="640"></canvas></div>
+        </div></div><div data-pane="shop" style="display: ${this.tab === 'shop' ? 'block' : 'none'};">
+        <div style="font-size: 14px; color: #a8b0cc; margin-bottom: 10px;">You have <b style="color:#6ee07a">${formatMoney(career.money)}</b> to spend</div>
         ${this.upgradesHTML(career)}<div style="height: 26px;"></div>${this.depotHTML(career.money)}</div></div>`;
       this.overlay.innerHTML = html;
       this.overlay.style.display = 'flex';
@@ -1382,15 +1363,18 @@ export class JobSelect {
         });
       });
 
-      // Draw the US map
+      // Draw the US map and the pictures on the cards
       this.drawUSMap();
+      this.paintArt();
   }
 
   private drawUSMap(): void {
     const canvas = document.getElementById('us-map-canvas') as HTMLCanvasElement;
     if (!canvas) return;
     const ctx = canvas.getContext('2d')!;
-    const w = canvas.width, h = canvas.height;
+    // Drawn at twice the size below, so the lettering is sharp
+    const w = canvas.width / 2, h = canvas.height / 2;
+    ctx.setTransform(2, 0, 0, 2, 0, 0);
     const pad = 25;
 
     ctx.clearRect(0, 0, w, h);
@@ -1416,25 +1400,20 @@ export class JobSelect {
     };
 
     // US landmass
-    drawPoly(US_OUTLINE, 'rgba(255,255,255,0.2)', 'rgba(255,255,255,0.04)', 1.5);
+    drawPoly(US_OUTLINE, 'rgba(170,184,230,0.55)', 'rgba(120,138,200,0.2)', 1.5);
 
     // Great Lakes (darker to cut out from landmass)
     for (const lake of LAKES) {
-      drawPoly(lake, 'rgba(100,150,200,0.2)', 'rgba(20,40,80,0.4)', 1);
+      drawPoly(lake, 'rgba(110,170,230,0.5)', 'rgba(26,60,120,0.8)', 1);
     }
 
     // Job locations
-    const jobColors: Record<string, string> = {
-      transcon: '#44cc44', marias: '#ccaa22', clearing: '#dd6622', coast: '#dd2244',
-      mojave: '#e08a3a', cascade: '#3aa86a', pocahontas: '#8a7ad8',
-    };
-
     for (const job of JOBS) {
       const loc = JOB_LOCATIONS[job.id];
       if (!loc) continue;
 
       const cx = toX(loc.lon), cy = toY(loc.lat);
-      const color = jobColors[job.id] || '#fff';
+      const color = ROUTE_ACCENT[job.region]; // (the same colour as its card)
 
       // Route line
       const rLen = 30;
@@ -1477,15 +1456,15 @@ export class JobSelect {
       const lx = leftSide ? cx + 16 : cx - 16;
       ctx.fillText(job.name.split('—')[0].trim(), lx, ly - 6);
       ctx.font = '9px Inter, sans-serif';
-      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fillStyle = '#a8b0cc';
       ctx.fillText(job.location + ' · ' + job.difficulty, lx, ly + 6);
     }
 
     // Title
-    ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    ctx.font = '9px Inter, sans-serif';
+    ctx.fillStyle = '#a8b0cc';
+    ctx.font = '600 9px Inter, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('UNITED STATES — RAIL GRINDING CORRIDORS', w / 2, 14);
+    ctx.fillText('WHERE THE WORK IS', w / 2, 14);
   }
 
   hide(): void {

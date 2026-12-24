@@ -55,9 +55,11 @@ export class Hazards {
     return this.switches.find((z) => d >= z.from && d <= z.to) ?? null;
   }
 
-  /** The next switch within `range` metres ahead of `d`, if any */
-  switchAhead(d: number, range: number): Zone | null {
-    return this.switches.find((z) => z.from > d && z.from - d < range) ?? null;
+  /** The next switch within `range` metres of `d`, going forward (dir 1) or backward (-1), if any */
+  switchAhead(d: number, range: number, dir = 1): Zone | null {
+    return this.switches.find((z) => (dir > 0
+      ? z.from > d && z.from - d < range
+      : z.to < d && d - z.to < range)) ?? null;
   }
 
   inQuietZone(d: number): boolean {

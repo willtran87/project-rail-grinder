@@ -4,8 +4,9 @@
  *
  *   driving to work     W drive · W×2 cruise · SHIFT fast travel
  *   reaching a section  SPACE grind · Q/E U/O aim
- *   left a section      ⌫ back up (for another pass) · W×2 cruise
+ *   left a section      ⌫ line up another pass · W×2 cruise
  *   grinding            Q/E U/O aim · A/D J/L pressure · W/S speed
+ *   end of a section    ⌫ grind back · Q/E U/O aim · A/D J/L pressure
  *   fire in reach       hold X spray
  *   worn stones         S stop  →  hold Z change stones
  *   …
@@ -14,7 +15,7 @@
  * a gamepad was used last it shows the pad's buttons instead. On a touch
  * screen it shows the on-screen controls' labels (GRIND, ▲ …), and prompts
  * for actions that have no on-screen button of their own (SPRAY, STONES,
- * CRUISE, BACK UP …) become buttons you can tap right in the bar. The full
+ * CRUISE, TURN …) become buttons you can tap right in the bar. The full
  * list of controls stays in the settings menu (H).
  *
  * promptsFor() decides WHAT to show (plain logic, unit-tested);
@@ -37,8 +38,8 @@ export interface PromptState {
   nextAhead: number;
   /** The next section (one the player planned on the map) is BEHIND: nextAhead is then the distance back */
   nextBehind?: boolean;
-  /** An unfinished section you've driven into (or just past) is behind the stones: "back up" would line up another pass */
-  canBackUp?: boolean;
+  /** Turning around would start another pass on this section, or on the one just behind (see GrindingController.turnUseful) */
+  turnUseful?: boolean;
   /** Stone life 0..100, and whether stone wear is switched on yet (lessons) */
   stoneLife: number;
   wearOn: boolean;
@@ -81,7 +82,6 @@ export function promptsFor(s: PromptState): Prompt[] {
     else add([keyFor('s', d)], 'stop to repair');
   }
   if (ev.includes('press T')) add([keyFor('t', d)], 'ask dispatch to hold the train', 't');
-  if (ev.includes('Press Y')) add([keyFor('y', d)], 'retry the section', 'y');
   if (ev.includes('SWITCH AHEAD')) add([keyFor(' ', d)], 'lift the stones');
   // Worn stones: stop, then hold Z
   if (s.wearOn && s.stoneLife <= 30 && !s.grinding && out.length === 0) {
@@ -89,21 +89,28 @@ export function promptsFor(s: PromptState): Prompt[] {
     else add([keyFor('s', d)], 'stop to change stones');
   }
   if (out.length) return out;
+  // An offer, not an emergency: the usual controls stay up beside it
+  if (ev.includes('Press Y')) add([keyFor('y', d)], 'retry the section', 'y');
 
   // ---- The normal flow of work ----
   const aim = [keyPair('q', 'e', d), keyPair('u', 'o', d)];
   if (s.grinding) {
+    // Near the end and it still needs work: grind straight back through it
+    if (s.turnUseful) add([keyFor('backspace', d)], 'grind back', 'backspace');
+    // (phones: just the buttons then. The sticks have their own labels, and
+    // the full row would run into the messages beside it)
+    if (touch && out.length) return out;
     add(aim, 'aim');
     add([keyPair('a', 'd', d), keyPair('j', 'l', d)], 'pressure');
     add([keyPair('w', 's', d)], 'grinding speed');
   } else if (s.onUnfinished) {
     add([keyFor(' ', d)], grindLabel);
     add(aim, 'aim at the arrow');
-    // Partway in: you can also go back to the start for a clean pass
-    if (s.canBackUp) add([keyFor('backspace', d)], touch ? 'to the start' : 'back up', 'backspace');
-  } else if (s.canBackUp && s.nextAhead >= 30) {
+    // Partway in: you can also line up at the nearer end for a full pass
+    if (s.turnUseful) add([keyFor('backspace', d)], 'line up a full pass', 'backspace');
+  } else if (s.turnUseful && s.nextAhead >= 30) {
     // Just drove off the end of a section that isn't finished yet
-    add([keyFor('backspace', d)], touch ? 'for another pass' : 'back up for another pass', 'backspace');
+    add([keyFor('backspace', d)], touch ? 'for another pass' : 'go back for another pass', 'backspace');
     if (s.nextAhead !== Infinity) add([keyFor('cruise', d)], touch ? 'to the next section' : 'cruise to the next', 'cruise');
   } else if (s.nextAhead < 30) {
     // Almost there: get ready to grind

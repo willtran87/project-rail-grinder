@@ -114,6 +114,17 @@ export function stepCrossingCar(c: CrossingCar, dt: number, closed: boolean, ran
   }
 }
 
+/**
+ * The chase camera flies along 13-20 m left of the track and the side view
+ * 13 m right of it. Move a spot (metres right of the track, negative = left)
+ * that falls in one of those lanes further out, so nothing tall stands in them.
+ */
+function outOfCameraLane(lateral: number): number {
+  if (lateral > -22 && lateral < -11) return lateral - 11;
+  if (lateral > 10 && lateral < 16) return lateral + 6;
+  return lateral;
+}
+
 export class Landmarks {
   readonly group = new THREE.Group();
   private track: RailTrack;
@@ -149,12 +160,12 @@ export class Landmarks {
     stone: new THREE.MeshStandardMaterial({ color: 0x7a7670, roughness: 1, flatShading: true }),
     cow: new THREE.MeshStandardMaterial({ color: 0x5a3a28, roughness: 0.9 }),
     cowWhite: new THREE.MeshStandardMaterial({ color: 0xe8e0d4, roughness: 0.9 }),
-    palmTrunk: new THREE.MeshStandardMaterial({ color: 0x8a7050, roughness: 0.95 }),
-    palmLeaf: new THREE.MeshStandardMaterial({ color: 0x3a7a30, roughness: 0.8, side: THREE.DoubleSide, flatShading: true }),
+    palmTrunk: new THREE.MeshStandardMaterial({ color: 0xa88a64, roughness: 0.95 }),
+    palmLeaf: new THREE.MeshStandardMaterial({ color: 0x6fae4c, roughness: 0.9, side: THREE.DoubleSide, flatShading: true }),
     redRock: new THREE.MeshStandardMaterial({ color: 0xa8583a, roughness: 1, flatShading: true }),
-    cactus: new THREE.MeshStandardMaterial({ color: 0x4f7a3a, roughness: 0.9 }),
+    cactus: new THREE.MeshStandardMaterial({ color: 0x6a9a52, roughness: 0.9 }),
     coal: new THREE.MeshStandardMaterial({ color: 0x1c1c1e, roughness: 0.95, flatShading: true }),
-    fir: new THREE.MeshStandardMaterial({ color: 0x24452c, roughness: 0.9, flatShading: true }),
+    fir: new THREE.MeshStandardMaterial({ color: 0x3a7650, roughness: 0.9, flatShading: true }),
     log: new THREE.MeshStandardMaterial({ color: 0x8a6440, roughness: 0.95 }),
     // Glowing parts — their brightness follows the time of day (see update)
     lampRed: new THREE.MeshStandardMaterial({ color: 0x400808, emissive: 0xff1a0a, emissiveIntensity: 0 }),
@@ -350,7 +361,7 @@ export class Landmarks {
     this.block(elev, 18);
 
     // Farm windmill: lattice tower, spinning wheel and tail vane
-    const mill = this.placeAt(0.62, -20);
+    const mill = this.placeAt(0.62, -25);
     for (const [x, z] of [[-0.9, -0.9], [0.9, -0.9], [-0.9, 0.9], [0.9, 0.9]]) {
       const leg = this.box(mill, 0.12, 10.2, 0.12, m.galvanized, x * 0.55, 5, z * 0.55);
       leg.rotation.set(z * 0.09, 0, -x * 0.09); // legs lean in toward the top
@@ -360,7 +371,7 @@ export class Landmarks {
     this.box(mill, 0.05, 1.1, 1.0, m.red, 0, 10.4, -2.6);        // tail vane
     this.bakeGroup(mill);
     const wheel = new THREE.Group();
-    const wheelBase = this.placeAt(0.62, -20);
+    const wheelBase = this.placeAt(0.62, -25);
     wheel.position.set(0, 10.3, 0.55);
     for (let i = 0; i < 16; i++) {
       const blade = this.box(wheel, 0.32, 1.5, 0.03, m.galvanized, 0, 1.15, 0);
@@ -455,7 +466,11 @@ export class Landmarks {
       if (!t) continue;
       const h = 12 + Math.random() * 10;
       this.cyl(t, 0.3, 0.45, h * 0.3, m.darkWood, 0, h * 0.15, 0, 6);
-      this.cyl(t, 0, 2.6, h * 0.8, m.fir, 0, h * 0.55, 0, 7);
+      // Four skirts of branches, each narrower than the one below
+      for (let k = 0; k < 4; k++) {
+        const skirt = this.cyl(t, 0, 2.7 - k * 0.55, h * 0.34, m.fir, 0, h * (0.32 + k * 0.18), 0, 8);
+        skirt.rotation.y = k * 0.5;
+      }
       this.bakeGroup(t);
       this.block(t, 3);
     }
@@ -468,18 +483,20 @@ export class Landmarks {
     for (const [x, z] of [[-4, -6], [4, -6], [-4, 6], [4, 6]]) this.box(tipple, 0.6, 16, 0.6, m.darkMetal, x, 8, z);
     this.box(tipple, 10, 6, 14, m.galvanized, 0, 18, 0);       // the head house
     this.box(tipple, 10.4, 0.4, 14.4, m.roof, 0, 21.2, 0);
-    this.box(tipple, 2, 2, 24, m.darkMetal, -10, 12, 0).rotation.z = 0.5; // conveyor
+    // The conveyor climbs from the coal piles, on the far side from the track
+    this.box(tipple, 21, 1.6, 2.2, m.darkMetal, 13, 10, -4).rotation.z = -0.6;
     this.box(tipple, 4, 3, 4, m.darkMetal, 0, 13.5, 0);          // chute
     // coal piles
-    this.cyl(tipple, 0, 9, 7, m.coal, -22, 3.5, -6, 9);
-    this.cyl(tipple, 0, 6, 5, m.coal, -20, 2.5, 10, 9);
+    this.cyl(tipple, 0, 9, 7, m.coal, 23, 3.5, -5, 9);
+    this.cyl(tipple, 0, 6, 5, m.coal, 21, 2.5, 10, 9);
     this.bakeGroup(tipple);
     this.block(tipple, 26);
-    // Hopper cars waiting on a spur (on the left, away from the freight track)
-    const spur = this.placeAt(0.6, -12);
+    // Loaded hopper cars waiting on the spur that runs under the tipple
+    const spur = this.placeAt(0.6, 18);
     for (let i = 0; i < 6; i++) {
-      this.box(spur, 3, 2.6, 13, m.coal, 0, 1.9, -36 + i * 14);
-      this.box(spur, 3.1, 0.3, 13.2, m.darkMetal, 0, 3.3, -36 + i * 14);
+      this.box(spur, 3, 2.6, 13, m.galvanized, 0, 1.9, -36 + i * 14);
+      this.box(spur, 3.1, 0.3, 13.2, m.darkMetal, 0, 3.2, -36 + i * 14);
+      this.box(spur, 2.6, 0.5, 12.4, m.coal, 0, 3.5, -36 + i * 14); // heaped with coal
       this.box(spur, 2.6, 0.5, 12, m.darkMetal, 0, 0.45, -36 + i * 14);
     }
     this.bakeGroup(spur);
@@ -544,7 +561,7 @@ export class Landmarks {
     this.block(tower, 4);
 
     // Log cabin with a stone chimney
-    const cabin = this.placeAt(0.74, -22);
+    const cabin = this.placeAt(0.74, -26);
     this.box(cabin, 6, 2.8, 4.5, m.darkWood, 0, 1.4, 0);
     const roofL = this.box(cabin, 6.6, 0.25, 3, m.roof, 0, 3.4, -1.15);
     roofL.rotation.x = 0.6;
@@ -562,32 +579,95 @@ export class Landmarks {
   // Chicago (city)
   // ------------------------------------------------------------------
 
-  /** Canvas texture of office windows, a few lit (for the skyline at night) */
-  private makeWindowTexture(): THREE.CanvasTexture {
-    const c = document.createElement('canvas');
-    c.width = 64; c.height = 128;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#1a1c22';
-    g.fillRect(0, 0, 64, 128);
-    for (let y = 2; y < 128; y += 6) {
+  /**
+   * Office tower walls as two matching pictures: what you see by day (pale
+   * walls, blue glass reflecting the sky) and which windows glow at night.
+   */
+  private makeTowerTextures(): { wall: THREE.CanvasTexture; glow: THREE.CanvasTexture } {
+    const make = () => {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 128;
+      return { c, g: c.getContext('2d')! };
+    };
+    const day = make(), night = make();
+    day.g.fillStyle = '#e4e0d8';
+    day.g.fillRect(0, 0, 64, 128);
+    night.g.fillStyle = '#000000';
+    night.g.fillRect(0, 0, 64, 128);
+    for (let y = 2; y < 122; y += 6) {
+      // a shadow line under each floor
+      day.g.fillStyle = 'rgba(70,72,90,0.25)';
+      day.g.fillRect(0, y + 3, 64, 1);
       for (let x = 2; x < 64; x += 6) {
-        const lit = Math.random() < 0.35;
-        g.fillStyle = lit ? (Math.random() < 0.7 ? '#ffd890' : '#cfe4ff') : '#2c3038';
-        g.fillRect(x, y, 4, 3);
+        // glass: mostly blue sky, some panes darker, a few catching the sun
+        const r = Math.random();
+        day.g.fillStyle = r < 0.12 ? '#cfe2ee' : r < 0.5 ? '#6f8ea8' : '#58748f';
+        day.g.fillRect(x, y, 4, 3);
+        if (Math.random() < 0.35) {
+          night.g.fillStyle = Math.random() < 0.7 ? '#ffd890' : '#cfe4ff';
+          night.g.fillRect(x, y, 4, 3);
+        }
       }
     }
+    // Street level: a darker base with shop windows
+    day.g.fillStyle = '#8c8a92';
+    day.g.fillRect(0, 122, 64, 6);
+    const finish = (c: HTMLCanvasElement) => {
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.magFilter = THREE.NearestFilter;
+      return tex;
+    };
+    return { wall: finish(day.c), glow: finish(night.c) };
+  }
+
+  /** Brick warehouse wall: courses, pillars, a pale base and cornice */
+  private makeBrickTexture(): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 64;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#b4664a';
+    g.fillRect(0, 0, 128, 64);
+    for (let y = 0; y < 64; y += 2) {
+      for (let x = (y % 4) - 2; x < 128; x += 5) {
+        const k = Math.random();
+        g.fillStyle = k < 0.3 ? 'rgba(80,30,24,0.22)' : k < 0.5 ? 'rgba(255,190,150,0.16)' : 'rgba(0,0,0,0)';
+        g.fillRect(x, y, 4, 1);
+      }
+    }
+    for (let x = 0; x < 128; x += 16) { // brick pillars between the bays
+      g.fillStyle = 'rgba(255,205,170,0.2)'; g.fillRect(x, 6, 3, 52);
+      g.fillStyle = 'rgba(50,18,24,0.3)'; g.fillRect(x + 3, 6, 1, 52);
+    }
+    g.fillStyle = '#d8c8b0'; g.fillRect(0, 3, 128, 3);    // cornice
+    g.fillStyle = 'rgba(50,18,24,0.35)'; g.fillRect(0, 6, 128, 1);
+    g.fillStyle = '#a89c8c'; g.fillRect(0, 58, 128, 6);   // concrete base
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = THREE.NearestFilter;
     return tex;
+  }
+
+  /** Give a mesh one paint colour through its vertices (for materials shared by many) */
+  private tint(mesh: THREE.Mesh, hex: number): void {
+    const n = mesh.geometry.getAttribute('position').count;
+    const c = new THREE.Color(hex);
+    const col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    mesh.geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
   }
 
   private buildCity(): void {
     const m = this.mat;
-    const winTex = this.makeWindowTexture();
+    const tower = this.makeTowerTextures();
     m.windows = new THREE.MeshStandardMaterial({
-      color: 0x8890a0, map: winTex, emissive: 0xffffff, emissiveMap: winTex,
-      emissiveIntensity: 0, roughness: 0.6, metalness: 0.3,
+      map: tower.wall, emissive: 0xffffff, emissiveMap: tower.glow, vertexColors: true,
+      emissiveIntensity: 0, roughness: 0.75, metalness: 0,
     });
+    m.brick.map = this.makeBrickTexture();
+    m.brick.color.set(0xffffff);
+    // Limestone, sandstone, red brick, green glass, steel blue
+    const facades = [0xf4ecdc, 0xe8d0ac, 0xd89a7c, 0xa8c8c0, 0xb4c4dc, 0xffffff];
 
     // Skyline: tall towers far off on the right, all along the route
     for (let i = 0; i < 26; i++) {
@@ -595,26 +675,43 @@ export class Landmarks {
       const g = this.placeAt(t, 90 + Math.random() * 80);
       const w = 8 + Math.random() * 10;
       const h = 22 + Math.random() * 60 * (1 - Math.abs(t - 0.55)); // tallest near the middle
-      this.box(g, w, h, w * (0.7 + Math.random() * 0.5), m.windows, 0, h / 2, 0);
-      if (Math.random() < 0.4) this.box(g, 0.3, 8, 0.3, m.darkMetal, 0, h + 4, 0); // antenna
+      const d = w * (0.7 + Math.random() * 0.5);
+      const facade = facades[i % facades.length];
+      this.tint(this.box(g, w, h, d, m.windows, 0, h / 2, 0), facade);
+      // Taller ones step in toward the top, like the old Chicago towers
+      if (h > 42) {
+        this.tint(this.box(g, w * 0.7, h * 0.28, d * 0.7, m.windows, 0, h * 1.14, 0), facade);
+        this.box(g, w * 0.74, 0.8, d * 0.74, m.darkMetal, 0, h * 1.28, 0);
+      }
+      this.box(g, w * 1.03, 0.9, d * 1.03, m.darkMetal, 0, h + 0.2, 0); // roof edge
+      if (Math.random() < 0.4) this.box(g, 0.3, 8, 0.3, m.darkMetal, 0, h * (h > 42 ? 1.28 : 1) + 4, 0); // antenna
       this.bakeGroup(g);
     }
 
-    // Brick warehouses close to the track on the left
+    // Brick warehouses on the left, far enough out that the chase camera
+    // (16-20 m from the track) passes in front of them, not through them
     for (const t of [0.12, 0.45, 0.86]) {
-      const g = this.placeAt(t, -20);
+      const g = this.placeAt(t, -30);
       this.box(g, 12, 8, 26, m.brick, 0, 4, 0);
       this.box(g, 12.4, 0.5, 26.4, m.darkMetal, 0, 8.2, 0);
       for (let z = -11; z <= 11; z += 3.6) {
-        for (const y of [2.5, 5.5]) this.box(g, 0.05, 1.4, 1.8, m.windows, 6.02, y, z);
+        for (const y of [2.5, 5.5]) this.tint(this.box(g, 0.05, 1.4, 1.8, m.windows, 6.02, y, z), 0xffffff);
       }
+      // End walls: windows too, a loading door and a painted sign
+      for (const e of [-1, 1]) {
+        for (const x of [-4, 0, 4]) this.tint(this.box(g, 1.8, 1.4, 0.05, m.windows, x, 5.4, e * 13.02), 0xffffff);
+        this.box(g, 3.4, 3.0, 0.06, m.darkMetal, 0, 1.5, e * 13.02);
+        this.box(g, 3.8, 0.25, 0.5, m.galvanized, 0, 3.15, e * 13.1);
+      }
+      this.box(g, 1.6, 1.4, 1.6, m.galvanized, 2, 9.1, -6); // roof vents
+      this.box(g, 1.6, 1.4, 1.6, m.galvanized, 2, 9.1, 5);
       this.box(g, 0.05, 3.2, 4, m.darkMetal, 6.02, 1.6, 0); // loading door
       this.bakeGroup(g);
       this.block(g, 16);
     }
 
     // Water tower on legs
-    const wt = this.placeAt(0.32, -30);
+    const wt = this.placeAt(0.32, -34);
     for (const x of [-2, 2]) for (const z of [-2, 2]) this.box(wt, 0.3, 12, 0.3, m.darkMetal, x, 6, z);
     this.cyl(wt, 3.2, 3.2, 4.5, m.galvanized, 0, 14, 0, 16);
     this.cyl(wt, 0.3, 3.4, 1.8, m.galvanized, 0, 17.1, 0, 16);
@@ -712,14 +809,24 @@ export class Landmarks {
       x += Math.sin(lean * (i / segs) * 2) * h;
       y += h * 0.98;
     }
-    for (let i = 0; i < 8; i++) {
-      const frond = new THREE.Mesh(new THREE.ConeGeometry(0.5, 3.4, 4, 1), this.mat.palmLeaf);
-      frond.scale.set(1, 1, 0.15); // flatten into a leaf
-      const a = (i / 8) * Math.PI * 2;
-      frond.position.set(x + Math.cos(a) * 1.4, y - 0.5, Math.sin(a) * 1.4);
-      frond.rotation.set(0, -a, 0);
-      frond.rotateZ(-Math.PI / 2 - 0.5); // point outward and droop
-      g.add(frond);
+    // Fronds: each one rises from the crown, then arches over and hangs down
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2 + (i % 2) * 0.2;
+      const up = i % 2 ? 0.45 : 0.1;
+      let r = 0, h = y;
+      const joints = [[1.5, up], [1.4, up - 0.75], [1.2, up - 1.35]];
+      joints.forEach(([len, tilt], k) => {
+        const last = k === joints.length - 1;
+        const leaf = new THREE.Mesh(new THREE.CylinderGeometry(last ? 0 : 0.42 - k * 0.06, k === 0 ? 0.12 : 0.42 - (k - 1) * 0.06, len, 4, 1), this.mat.palmLeaf);
+        leaf.scale.set(1, 1, 0.14); // flatten into a leaf
+        leaf.rotation.set(0, -a, 0);
+        const mr = r + Math.cos(tilt) * len / 2, mh = h + Math.sin(tilt) * len / 2;
+        leaf.position.set(x + Math.cos(a) * mr, mh, Math.sin(a) * mr);
+        leaf.rotateZ(tilt - Math.PI / 2); // point outward
+        leaf.castShadow = true;
+        g.add(leaf);
+        r += Math.cos(tilt) * len * 0.96; h += Math.sin(tilt) * len * 0.96;
+      });
     }
   }
 
@@ -768,7 +875,7 @@ export class Landmarks {
   private placeClear(pick: () => [number, number], margin: number): THREE.Group | null {
     for (let tries = 0; tries < 12; tries++) {
       const [t, lateral] = pick();
-      const g = this.placeAt(t, lateral);
+      const g = this.placeAt(t, outOfCameraLane(lateral));
       if (!this.onRoad(g.position.x, g.position.z, margin)) return g;
     }
     return null;
@@ -998,7 +1105,7 @@ export class Landmarks {
       this.poolMat.opacity = THREE.MathUtils.smoothstep(darkness, 0.25, 0.85) * 0.5;
       this.poolMesh.visible = this.poolMat.opacity > 0.01;
     }
-    if (this.mat.windows) this.mat.windows.emissiveIntensity = 0.05 + darkness * 1.4;
+    if (this.mat.windows) this.mat.windows.emissiveIntensity = darkness * 1.5;
     if (this.beamMat) this.beamMat.opacity = THREE.MathUtils.smoothstep(darkness, 0.3, 0.8) * 0.12;
     for (const spin of this.beams) spin.visible = darkness > 0.3;
 

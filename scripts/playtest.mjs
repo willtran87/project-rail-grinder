@@ -61,6 +61,16 @@ const GATE = process.argv.includes('--gate');
  * frames are like a real player's. Report: playtest/hitches.json.
  */
 const HITCHES = process.argv.includes('--hitches');
+/**
+ * Normally every game step is the same length (--speed / 60 seconds) however
+ * busy the computer is, and nothing is drawn: the results don't depend on the
+ * machine, and a whole job takes seconds. (The bot steers once per step, so
+ * on a busy computer it used to play much worse.) --draw goes back to real
+ * frames, to watch or to measure; --hitches needs them.
+ */
+const DRAW = HITCHES || process.argv.includes('--draw') || process.argv.includes('--cpu-profile');
+/** --seed <n>: the same luck every run (train times, the bot's aim), to compare two versions fairly */
+const SEED = Number(arg('--seed', '0'));
 
 /**
  * Target bands per difficulty, for a decent player (skill 0.8). All times are
@@ -83,11 +93,13 @@ const BANDS = {
   // 5 minutes is fine, Marias Pass is an 18-section Medium job, Clearing
   // Yard's tight curves add gauge-face work (harder rail, as intended), and
   // the 21–22-section Expert routes run about a minute a section; the Coast
-  // Sub, the hardest route, needs ~4–4.6 passes a section.)
-  Easy:     { minutes: [4, 10], passes: [1.5, 2.5], minStars: 2, maxMissed: 1 },
-  Medium:   { minutes: [7, 15], passes: [1.5, 3.0], minStars: 2, maxMissed: 1 },
-  Hard:     { minutes: [9, 17], passes: [1.7, 4.0], minStars: 2, maxMissed: 2 },
-  Expert:   { minutes: [11, 24], passes: [1.8, 4.7], minStars: 2, maxMissed: 2 },
+  // Sub, the hardest route, needs ~4–4.6 passes a section. Then the stones
+  // learned to cut both ways: jobs run ~15% shorter, and passes are counted
+  // properly, where stopping just short of a section's end used to be free.)
+  Easy:     { minutes: [3.5, 9], passes: [1.4, 2.5], minStars: 2, maxMissed: 1 },
+  Medium:   { minutes: [7, 15], passes: [1.5, 3.8], minStars: 2, maxMissed: 1 },
+  Hard:     { minutes: [7, 15], passes: [1.7, 4.4], minStars: 2, maxMissed: 2 },
+  Expert:   { minutes: [11, 22], passes: [1.8, 4.7], minStars: 2, maxMissed: 2 },
 };
 
 /** Which bands a summarised job misses (empty list = it passes the gate) */
@@ -124,6 +136,12 @@ const browser = await chromium.launch({
   args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info'],
 });
 const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+if (SEED) await page.addInitScript((seed) => {
+  let a = seed * 7919;
+  Math.random = () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  window.__reseed = () => { a = seed * 7919; };
+}, SEED);
 /** --cpu-slowdown <n>: run the page's CPU n times slower (a weaker laptop) */
 const SLOWDOWN = Number(arg('--cpu-slowdown', '1'));
 const cdp = await page.context().newCDPSession(page);
@@ -134,7 +152,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(String(e).slice(0, 300)));
 
 /** Runs inside the page: install the bot and the loggers, play one job, return the log */
-async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, hitches, profiling, hitchMs }) {
+async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, draw, hitches, profiling, hitchMs }) {
   const ASSISTS = assists;
   const g = window.game;
   const hitchLog = hitches ? installHitchWatch(g, !profiling, hitchMs) : null;
@@ -302,6 +320,24 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
   await new Promise((r) => setTimeout(r, 300));
   for (let i = 0; i < 600 && g.engine.isCompiling; i++) await new Promise((r) => requestAnimationFrame(r));
   for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
+  let stopSteps = null;
+  if (!draw) {
+    // Same-length steps, as many as fit, no drawing (see DRAW above)
+    const e = g.engine;
+    e.pacer.next = () => 1 / 60;
+    e.renderHold = () => true;
+    e.renderer.setAnimationLoop(null);
+    let on = true;
+    const chan = new MessageChannel(); // (a timer would wait 4 ms between turns)
+    chan.port1.onmessage = () => {
+      const until = performance.now() + 12;
+      while (on && performance.now() < until) e.animate(performance.now());
+      if (on) setTimeout(() => chan.port2.postMessage(0), 0); // let the page breathe
+    };
+    chan.port2.postMessage(0);
+    stopSteps = () => { on = false; e.renderer.setAnimationLoop(e.animate.bind(e)); };
+  }
+  window.__reseed?.();
   document.getElementById('report-start-btn')?.click();
   if (g.guidedTutorial.active) g.guidedTutorial.active = false;
 
@@ -314,7 +350,7 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
   let mode = 'approach';
   let lastTrace = -9; let lastPos = 0, stillFor = 0, idleSince = -1, idle = 0;
   const secStart = [];
-  /** The section the last pass was in (to use "back up for another pass" on it) */
+  /** The section the last pass was in (to use "turn around for another pass" on it) */
   let lastPassSec = -1;
   /** Don't ask for an assist again before this playTime (it may have said no) */
   let assistAfter = 0;
@@ -332,9 +368,13 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
     const secAt = (d) => t.getSectionIndex(d);
     const cur = secAt(pos);
     const startOf = (s) => t.sectionOffset + s * SEC;
+    // Slow to a stop. Let go of the keys for the last bit and let the train
+    // coast: at 8x speed one frame of W or S changes the speed by 0.7 m/s, so
+    // the bot used to rock back and forth across zero, sometimes for minutes
+    const brake = () => { if (Math.abs(v) > 0.1 + (5 / 60) * speed) keys.add(v > 0 ? 's' : 'w'); };
     const drive = (target, cap = 10) => {
       const gap = target - pos;
-      if (Math.abs(gap) < 0.8) { if (Math.abs(v) > 0.2) keys.add(v > 0 ? 's' : 'w'); return true; }
+      if (Math.abs(gap) < 0.8) { if (Math.abs(v) > 0.2) brake(); return true; }
       const want = Math.sign(gap) * Math.min(cap, Math.sqrt(Math.abs(gap)) * 2.2);
       if (want > v + 0.3) keys.add('w'); else if (want < v - 0.3) keys.add('s');
       if (Math.abs(gap) > 60 && Math.abs(v) > 6 && cap > 10) keys.add('shift');
@@ -365,13 +405,13 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
     if (g.grinding.autopilot) return;
     // Machine fault (stuck arm, hot motor): stop and hold Z to repair it
     if (g.session.fault?.active && !g.isGrinding) {
-      if (Math.abs(v) > 0.1) { keys.add(v > 0 ? 's' : 'w'); return; }
+      if (Math.abs(v) > 0.1) { brake(); return; }
       keys.add('z');
       return;
     }
     // Worn stones: stop and change
     if (g.features.wearAndHold && g.stoneLife < 22 && !g.isGrinding) {
-      if (Math.abs(v) > 0.1) { keys.add(v > 0 ? 's' : 'w'); return; }
+      if (Math.abs(v) > 0.1) { brake(); return; }
       keys.add('z');
       return;
     }
@@ -404,23 +444,42 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
       cap = Math.min(cap, until <= 0 ? 3.0 : Math.sqrt(9 + 2 * 4 * until));
     }
 
-    // Passes: drive to the section start, then grind one full pass through it
-    // (lifting only to cool), and repeat until the section is finished.
+    // Passes: drive to the section start, grind through it (lifting only to
+    // cool), turn around at the end and grind back, until it's finished.
     const start = startOf(target), end = start + SEC;
-    if (mode === 'pass' && (pos >= end - 0.05 || cur !== target)) { mode = 'approach'; lastPassSec = target; }
+    const dir = g.grinding.direction; // which way the stones cut: 1 or -1
+    // (a switch takes up the last 5 m of some sections)
+    const sw = g.world.hazards?.onSwitch(end - 2.5);
+    const far = sw ? sw.from - 0.5 : end;
+    // Turning around: the game lifts and drops the stones by itself
+    if (g.grinding.turning) { keys.add(' '); mode = 'pass'; return; }
+    if (mode === 'pass' && cur !== target) { mode = 'approach'; lastPassSec = target; }
+    if (mode === 'pass' && (dir > 0 ? pos >= far - 0.5 : pos <= start + 0.5)) {
+      // End of the pass: grind straight back. Hot stones cool down first
+      if (g.stoneHeat > 60) cooling = true;
+      if (g.stoneHeat < 45) cooling = false;
+      if (cooling) { if (Math.abs(v) > 0.1) brake(); return; }
+      if (g.playTime < assistAfter) return;
+      if (g.isGrinding) keys.add(' ');
+      taps.add('backspace'); assistAfter = g.playTime + 1;
+      return;
+    }
     if (mode === 'approach') {
-      if (g.isGrinding) return; // SPACE released this frame
+      if (g.isGrinding) { // already grinding the right section: carry on. Otherwise let go of SPACE
+        if (cur === target) { mode = 'pass'; keys.add(' '); }
+        return;
+      }
       if (idleSince < 0) idleSince = g.playTime;
       // "There" means the game agrees the stones are in the target section
       // (the old bot could stop 0.1 m short: drive() said "arrived" but the
       // game still said "previous section", and it flipped between approach
       // and pass forever with no keys held)
-      const there = cur === target && pos < start + 3;
+      const there = cur === target && (pos < start + 3 || (dir < 0 && pos > far - 3 && lastPassSec === target));
       if (there && Math.abs(v) < 0.3) { mode = 'pass'; return; }
       // Use the game's driving assists, like a player would
       if (ASSISTS && !there && Math.abs(v) < 0.5 && g.playTime >= assistAfter) {
         assistAfter = g.playTime + 3;
-        if (target === lastPassSec && pos > start) { taps.add('backspace'); return; }
+        if (target === lastPassSec && g.grinding.planTurn(false)?.section === target) { taps.add('backspace'); return; }
         let next = -1;
         for (let s = 0; s < g.sectionCount; s++) if (!g.segmentCompleted[s] && startOf(s) + 0.6 > pos + 0.3) { next = s; break; }
         if (next === target && start > pos + 10) { taps.add('w'); secondTap = true; return; }
@@ -459,14 +518,14 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
     if (g.stoneHeat < 45) cooling = false;
     // Lift the stones over a switch (they'd strike the points and frog)
     const hz = g.world.hazards;
-    const overSwitch = !!hz && (hz.onSwitch(pos) || hz.switchAhead(pos, 0.4));
+    const overSwitch = !!hz && (hz.onSwitch(pos) || hz.switchAhead(pos, 0.4, dir));
     // Nothing measurable left here but the section hasn't passed yet (it only
     // checks while the stones are down): lower them, at no pressure, to let it
     const settle = allDone && !cooling && !overSwitch && !g.segmentCompleted[target];
     if (settle) { keys.add(' '); if (v < 1.8) keys.add('w'); }
     else if (allDone || cooling || overSwitch) {
       // Stones up, creep on through this stretch
-      if (v < 1.8) keys.add('w');
+      if (v * dir < 1.8) keys.add(dir > 0 ? 'w' : 's');
     } else {
       keys.add(' ');
       // Deep humps: slow the grinding speed (more metal per pass); light: speed up
@@ -495,6 +554,7 @@ async function playJob({ jobIndex, first, skill, speed, limit, assists, linked, 
       if (g.playTime > limit) { clearInterval(timer); resolve(null); }
     }, 1000);
   });
+  stopSteps?.();
   g.engine.timeScale = 1;
   log.stuck = +stillFor.toFixed(1);
   log.result = report ? {
@@ -541,13 +601,13 @@ function summarise(log) {
 const results = [];
 try {
   await page.goto(url);
-  await page.click('#title-screen');
+  await page.click('#title-screen', { position: { x: 6, y: 200 } });
   await page.waitForFunction(() => !!window.game);
   await page.waitForSelector('#job-tabs', { state: 'visible' });
   for (const j of JOB_IDS) {
     console.log(`Playing job ${j}…`);
     if (CPU_PROFILE) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 }); await cdp.send('Profiler.start'); }
-    const log = await page.evaluate(playJob, { jobIndex: j, first: FIRST, skill: SKILL, speed: SPEED, limit: Number(arg("--limit", "1200")), assists: ASSISTS_ON, linked: LINKED, hitches: HITCHES, profiling: CPU_PROFILE, hitchMs: Number(arg('--hitch-ms', '50')) });
+    const log = await page.evaluate(playJob, { jobIndex: j, first: FIRST, skill: SKILL, speed: SPEED, limit: Number(arg("--limit", "1200")), assists: ASSISTS_ON, linked: LINKED, draw: DRAW, hitches: HITCHES, profiling: CPU_PROFILE, hitchMs: Number(arg('--hitch-ms', '50')) });
     if (CPU_PROFILE) {
       const { profile } = await cdp.send('Profiler.stop');
       log.cpu = topFunctions(profile);
@@ -571,7 +631,7 @@ try {
     results.push({ summary: sum, log });
     // back to a clean menu for the next job
     await page.reload();
-    await page.click('#title-screen');
+    await page.click('#title-screen', { position: { x: 6, y: 200 } });
     await page.waitForFunction(() => !!window.game);
     await page.waitForSelector('#job-tabs', { state: 'visible' });
   }

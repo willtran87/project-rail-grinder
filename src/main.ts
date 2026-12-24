@@ -7,7 +7,10 @@
  *      reads it (see core/migrate.ts)
  *   2. the title screen gets its extras (version, What's new, Settings,
  *      Credits, Fullscreen: ui/TitleMenu.ts) and loses its "loading" bar
- *   3. a click on the title starts the game
+ *   3. the rest of the game (Three.js and all our own code) downloads while
+ *      the title is up. Nothing here imports it directly, so the title shows
+ *      after ~20 KB instead of waiting for all ~340 KB
+ *   4. a click on the title starts the game
  *
  * The game is set up WHILE the title fades out (not after): the fade is an
  * opacity transition, which the browser animates on its own compositor
@@ -16,14 +19,24 @@
  */
 
 import './core/startup'; // must stay the first import (see above)
-import { Game } from './Game';
-import { JobSelect } from './ui/JobSelect';
+import type { JobDefinition } from './ui/JobSelect'; // (types only: loads nothing)
 import { loadStats } from './game/meta';
 import { addTitleMenu } from './ui/TitleMenu';
 import { setCurtainImage } from './ui/ScreenFade';
+import { startTitleArt } from './ui/titleArt';
 
 const titleScreen = document.getElementById('title-screen')!;
 const FADE_MS = 500;
+
+/**
+ * The game itself, downloading behind the title. (`import()` fetches a file
+ * when it runs, unlike the imports above, which hold up this whole file.)
+ */
+const gameCode = Promise.all([import('./Game'), import('./ui/JobSelect')])
+  .then(([{ Game }, { JobSelect }]) => ({ Game, JobSelect }));
+
+// The moving picture behind the title
+startTitleArt(document.getElementById('title-art') as HTMLCanvasElement, titleScreen);
 
 // Title extras: version, What's new, Settings, Credits, Fullscreen
 addTitleMenu(titleScreen);
@@ -43,58 +56,72 @@ if (touchScreen) {
 const grabTitleArt = () => {
   const art = document.getElementById('title-art') as HTMLCanvasElement | null;
   if (!art || art.width === 0) return;
-  try { setCurtainImage(art.toDataURL('image/jpeg', 0.7)); } catch { /* blocked: the curtain stays plain */ }
+  // (PNG, not JPEG: small enough at this size, and it keeps the pixels crisp)
+  try { setCurtainImage(art.toDataURL()); } catch { /* blocked: the curtain stays plain */ }
 };
 const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
 setTimeout(() => (idle ? idle(grabTitleArt, { timeout: 2000 }) : grabTitleArt()), 800);
 
 // CONTINUE: a returning player goes straight into the contract we'd suggest
 // (the same one as the UP NEXT card on the job menu)
-let continueJob: ReturnType<typeof JobSelect.recommend>['job'] | null = null;
-try {
-  if (loadStats().jobs > 0) {
-    const rec = JobSelect.recommend();
-    const btn = document.getElementById('title-continue');
-    const label = document.getElementById('title-continue-job');
-    const start = document.getElementById('title-start');
-    if (btn && label) {
-      label.textContent = `${rec.job.name.split(' — ')[0]} · ${rec.why}`;
-      btn.style.display = 'block';
-      if (start) start.textContent = `OR ${touchScreen ? 'TAP' : 'CLICK'} ANYWHERE FOR THE JOB MENU`;
-      btn.addEventListener('click', () => { continueJob = rec.job; });
-    }
+let continueJob: JobDefinition | null = null;
+let started = false;
+gameCode.then(({ JobSelect }) => {
+  if (started || loadStats().jobs <= 0) return;
+  const rec = JobSelect.recommend();
+  const btn = document.getElementById('title-continue');
+  const label = document.getElementById('title-continue-job');
+  const start = document.getElementById('title-start');
+  if (btn && label) {
+    label.textContent = `${rec.job.name.split(' — ')[0]} · ${rec.why}`;
+    btn.style.display = 'block';
+    if (start) start.textContent = `OR ${touchScreen ? 'TAP' : 'CLICK'} ANYWHERE FOR THE JOB MENU`;
+    btn.addEventListener('click', () => { continueJob = rec.job; });
   }
-} catch { /* storage blocked: no continue button */ }
+}).catch(() => { /* storage blocked: no continue button (a failed download is handled on the click) */ });
 
 titleScreen.addEventListener('click', () => {
-  const clickedAt = performance.now();
+  started = true;
   // This click is a user gesture, so sound may start: open the audio device
   // now (it takes ~90 ms) while the title fades, not on the job-menu click
   let audioContext: AudioContext | undefined;
   try { audioContext = new AudioContext(); } catch { /* no Web Audio: play silently */ }
-  titleScreen.style.willChange = 'opacity'; // own layer: fades on the compositor
-  titleScreen.style.transition = `opacity ${FADE_MS / 1000}s`;
-  titleScreen.style.opacity = '0';
-  titleScreen.style.pointerEvents = 'none'; // clicks go to the job menu underneath
+  // Clicked before the download finished? Say so (usually this shows for no time at all)
+  const start = document.getElementById('title-start');
+  if (start) start.textContent = 'LOADING…';
 
-  // Two frames later the fade is running; then build the game underneath it
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    try {
-      console.log('[STAYING ON TRACK] Starting game...');
-      const game = new Game(audioContext, continueJob ?? undefined);
-      (window as unknown as Record<string, unknown>).game = game;
-    } catch (e) {
-      console.error('[STAYING ON TRACK] Failed to start:', e);
-      document.body.innerHTML = `
+  gameCode.then(({ Game }) => {
+    const fadeAt = performance.now();
+    titleScreen.style.willChange = 'opacity'; // own layer: fades on the compositor
+    titleScreen.style.transition = `opacity ${FADE_MS / 1000}s`;
+    titleScreen.style.opacity = '0';
+    titleScreen.style.pointerEvents = 'none'; // clicks go to the job menu underneath
+
+    // Two frames later the fade is running; then build the game underneath it
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      try {
+        console.log('[STAYING ON TRACK] Starting game...');
+        const game = new Game(audioContext, continueJob ?? undefined);
+        (window as unknown as Record<string, unknown>).game = game;
+      } catch (e) {
+        console.error('[STAYING ON TRACK] Failed to start:', e);
+        document.body.innerHTML = `
         <div style="color: #ff4444; font-family: monospace; padding: 40px;">
           <h2>Error starting game</h2>
           <pre>${e instanceof Error ? e.stack : e}</pre>
         </div>
       `;
-      return;
-    }
-    // Remove the title once the fade has finished (this also stops its animation)
-    const left = Math.max(0, FADE_MS - (performance.now() - clickedAt));
-    setTimeout(() => { titleScreen.style.display = 'none'; }, left);
-  }));
+        return;
+      }
+      // Remove the title once the fade has finished (this also stops its animation)
+      const left = Math.max(0, FADE_MS - (performance.now() - fadeAt));
+      setTimeout(() => { titleScreen.style.display = 'none'; }, left);
+    }));
+  }, (e) => {
+    // The download failed (offline, or a new version replaced the files while
+    // this page was open): reloading fetches everything afresh
+    console.error('[STAYING ON TRACK] Failed to download the game:', e);
+    if (start) start.textContent = `COULDN'T LOAD THE GAME · ${touchScreen ? 'TAP' : 'CLICK'} TO TRY AGAIN`;
+    titleScreen.addEventListener('click', () => location.reload(), { once: true });
+  });
 }, { once: true });
