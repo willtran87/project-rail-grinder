@@ -238,9 +238,17 @@ export class EventDirector {
           : consistFrom < c.dist + WORK_ZONE_HALF + warnAhead && consistFrom > c.dist + WORK_ZONE_HALF);
         // How long the player has been warned about this crew (fines need time to react)
         this.crewWarned[i] = inZone || approaching ? (this.crewWarned[i] ?? 0) + dt : 0;
-        // Only while it matters: grinding speed is already under the limit
-        if ((inZone || approaching) && (v > WORK_ZONE_SPEED * 0.6 || (!g.isGrinding && approaching)))
-          event = `👷 WORK CREW — keep it under ${Math.round(WORK_ZONE_SPEED * 2.237)} mph`;
+        // Only while driving: grinding is always slower than the limit. A calm
+        // reminder while you're slow enough; it turns red (ui/eventTone.ts)
+        // only when you're in the zone, or nearly, and going too fast
+        if ((inZone || approaching) && !g.isGrinding && v > 0.3) {
+          const limit = `${Math.round(WORK_ZONE_SPEED * 2.237)} mph`;
+          const gap = g.grinderSpeed >= 0 ? c.dist - WORK_ZONE_HALF - consistTo : consistFrom - (c.dist + WORK_ZONE_HALF);
+          const braking = (v * v - WORK_ZONE_SPEED ** 2) / (2 * 5); // metres needed to slow down
+          event = v > WORK_ZONE_SPEED && (inZone || gap < braking + v * 1.5) && !g.grinding.cruising
+            ? `👷 SLOW DOWN — WORK CREW, ${limit} limit`
+            : `👷 WORK CREW — keep it under ${limit}`;
+        }
         if (inZone && v > WORK_ZONE_SPEED && !c.violated && fineAllowed(g.playTime, this.crewWarned[i])) {
           c.violated = true;
           s.jobBonus -= EVENT_PAY.safetyFine;
@@ -483,7 +491,7 @@ export class EventDirector {
     // ---- Switches ahead: lift the stones ----
     const hazards = world.hazards;
     if (hazards) {
-      if (g.isGrinding && hazards.switchAhead(pos, 30)) event = '⚠ SWITCH AHEAD — LIFT THE STONES (SPACE)';
+      if (g.isGrinding && hazards.switchAhead(pos, 30, g.grinding.direction)) event = '⚠ SWITCH AHEAD — LIFT THE STONES (SPACE)';
       // Quiet zone: at night, by the town, go easy on the pressure
       const night = g.dayNight.darkness > 0.6;
       if (night && hazards.inQuietZone(pos)) {

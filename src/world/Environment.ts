@@ -6,14 +6,17 @@
  * Reduces draw calls from ~3000 to ~30.
  */
 
-import { applyWindSway } from './Atmos';
+import { applyMakeRoom, applyWindSway } from './Atmos';
 import * as THREE from 'three';
 import { SEASON_LOOK, type Season } from './Seasons';
+import {
+  plantLook, plantField, plantMaterial, grassGeometry, flowerGeometry, bushGeometry, crownGeometry,
+  bareCrownGeometry, pineGeometry, rockGeometry, type PlantLook,
+} from './plants';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { RailTrack } from '../rail/RailTrack';
 import { createBallastGeometry, createBallastMaterial } from './trackBed';
-import { Terrain, worldGround, FORMATION_LEFT, FORMATION_RIGHT, FORMATION_SLOPE, FORMATION_TOP } from './Terrain';
+import { Terrain, valueNoise, worldGround, FORMATION_LEFT, FORMATION_RIGHT, FORMATION_SLOPE, FORMATION_TOP } from './Terrain';
 import { Lineside } from './Lineside';
 import { buildRidgelines } from './Ridgelines';
 import { QUALITY_PRESETS, loadQuality } from '../core/quality';
@@ -91,8 +94,8 @@ export class Environment {
     this.buildCenterLookup();
     this.buildOccupancyGrid();
     this.addTerrain();
+    this.plants = plantLook(worldGround.region, options.season ?? 'summer');
     this.addTracksideGroundCover();
-    this.addShoulderGrass();
     this.addInstancedTrees();
     this.addInstancedBushes();
     this.addInstancedRocks();
@@ -109,12 +112,16 @@ export class Environment {
     this.group.traverse((o) => {
       const inst = o as THREE.InstancedMesh;
       if (!inst.isInstancedMesh) return;
-      const sway = (inst.material as THREE.Material).userData.sway;
+      const { sway, room } = (inst.material as THREE.Material).userData;
       inst.material = toMatte(inst.material as THREE.Material);
       // Trees, bushes and grass move in the wind (see world/Atmos.ts)
       if (sway && !(inst.material as THREE.Material).userData.swayApplied) {
         applyWindSway(inst.material as THREE.Material);
         (inst.material as THREE.Material).userData.swayApplied = true;
+      }
+      if (room && !(inst.material as THREE.Material).userData.roomApplied) {
+        applyMakeRoom(inst.material as THREE.Material, room);
+        (inst.material as THREE.Material).userData.roomApplied = true;
       }
     });
     // Hundreds of one-off poles, signs, hills and mountains never move:
@@ -125,31 +132,18 @@ export class Environment {
     this.addDistantMountains();
   }
 
-  /** Deciduous canopies (recoloured per tree for the season) */
-  private decCanopy: THREE.InstancedMesh | null = null;
-
   /**
-   * Season look: recolour each deciduous tree, tint the grass, bushes and
-   * hills. Pines are evergreen and keep their colour.
+   * Season look for the merged scenery (hills and so on): tint anything
+   * green. Trees, bushes and grass get their season colours in plants.ts.
    */
   private applySeason(season: Season): void {
     const look = SEASON_LOOK[season];
-    if (this.decCanopy) {
-      (this.decCanopy.material as THREE.MeshStandardMaterial).color.set(0xffffff);
-      const c = new THREE.Color();
-      for (let i = 0; i < this.decCanopy.count; i++) {
-        c.set(look.canopy[Math.floor(Math.random() * look.canopy.length)]);
-        this.decCanopy.setColorAt(i, c);
-      }
-      if (this.decCanopy.instanceColor) this.decCanopy.instanceColor.needsUpdate = true;
-    }
     if (look.grassAmount <= 0) return;
     const tint = new THREE.Color(look.grass);
     const seen = new Set<THREE.Material>();
     this.group.traverse((obj) => {
       const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
-      if (!mat || seen.has(mat) || !mat.isMeshStandardMaterial || mat.userData.evergreen) return;
-      if (this.decCanopy && mat === this.decCanopy.material) return;
+      if (!mat || seen.has(mat) || !mat.isMeshStandardMaterial) return;
       seen.add(mat);
       const col = mat.color;
       if (col.g > col.r && col.g > col.b && mat.emissiveIntensity <= 0.1) col.lerp(tint, look.grassAmount);
@@ -332,7 +326,7 @@ export class Environment {
     // 0.65 m deep: its sloping sides reach right down into the ditches
     const geo = createBallastGeometry(width, width + FORMATION_SLOPE * 2, 0.65, piece + 0.3);
     // Dirtier, browner stone than the clean ballast under the ties
-    const mat = createBallastMaterial(0x8e8678);
+    const mat = createBallastMaterial(0xc2b6a2);
     const count = Math.ceil(trackLen / piece);
     const inst = new THREE.InstancedMesh(geo, mat, count);
     const m = new THREE.Matrix4();
@@ -357,247 +351,158 @@ export class Environment {
     this.group.add(inst);
   }
 
+  // ---- PLANTS AND ROCKS (what they look like: see world/plants.ts) ----
+  /** This route's plant colours at this time of year */
+  private plants!: PlantLook;
+  /** 0..1: snow lying on the plants */
+  private get snowy(): number { return (this.options.snow ?? 0) > 0.3 ? 1 : 0; }
+
   /**
-   * Long, pale grass where the formation meets the ground: real lineside grass
-   * grows tall here because nobody mows it. One instanced draw.
+   * Scatter up to `n` places along the route, between `near` and `far` metres
+   * either side of the track, skipping anything that must stay clear.
    */
-  private addShoulderGrass(): void {
-    if (!this.track) return;
-    const len = this.track.totalLength;
-    // A tuft: three thin blades leaning out from one root (merged into one shape)
-    const blades: THREE.BufferGeometry[] = [];
-    for (let b = 0; b < 3; b++) {
-      const blade = new THREE.ConeGeometry(0.05, 0.7, 3).translate(0, 0.33, 0);
-      blade.rotateZ(0.28).rotateY((b / 3) * Math.PI * 2 + 0.4);
-      blades.push(blade);
-    }
-    const geo = mergeGeometries(blades, false)!;
-    for (const b of blades) b.dispose();
-    const mat = new THREE.MeshStandardMaterial({ color: 0x7c8a42, roughness: 1 });
-    mat.userData.sway = true;
-    const spacing = 0.75 / Math.max(0.4, this.detail);
-    const list: THREE.Matrix4[] = [];
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const e = new THREE.Euler();
-    const s = new THREE.Vector3();
-    const p = new THREE.Vector3();
-    for (let d = 0; d < len; d += spacing) {
-      const tp = this.track.getTrackPoint(d);
-      for (const side of [-1, 1]) {
-        const edge = side < 0 ? FORMATION_LEFT : FORMATION_RIGHT;
-        const lateral = side * (edge + 0.9 + Math.random() * 1.1);
-        p.copy(tp.position).addScaledVector(tp.right, lateral);
-        if (this.isInClearZone(p.x, p.z) || this.options.blocked?.(p.x, p.z)) continue;
-        p.y = this.gy(p.x, p.z) - 0.05;
-        e.set((Math.random() - 0.5) * 0.5, Math.random() * Math.PI, (Math.random() - 0.5) * 0.5);
-        q.setFromEuler(e);
-        const h = 0.6 + Math.random() * 0.8;
-        s.set(0.7 + Math.random() * 0.6, h, 0.7 + Math.random() * 0.6);
-        list.push(m.compose(p, q, s).clone());
-      }
-    }
-    if (!list.length) return;
-    const inst = new THREE.InstancedMesh(geo, mat, list.length);
-    list.forEach((mx, i) => inst.setMatrixAt(i, mx));
-    inst.instanceMatrix.needsUpdate = true;
-    inst.computeBoundingSphere();
-    this.group.add(inst);
-  }
-
-  // ---- INSTANCED TREES ----
-  private addInstancedTrees(): void {
-    // Pine tree canopy instances
-    const coneGeo = new THREE.ConeGeometry(1, 2, 7);
-    const pineMat = new THREE.MeshStandardMaterial({ color: 0x1e5520, flatShading: true });
-    pineMat.userData.evergreen = true;
-    pineMat.userData.sway = true;
-    const trunkGeo = new THREE.CylinderGeometry(0.08, 0.14, 1.5, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3020, roughness: 0.9 });
-
-    // Generate positions first
-    const positions: { x: number; z: number; scale: number; rot: number }[] = [];
-    for (let i = 0; i < 400 * this.lengthScale * (this.options.trees ?? 1); i++) {
+  private scatter(n: number, near: number, far: number, keepViewClear: boolean): { x: number; z: number }[] {
+    const out: { x: number; z: number }[] = [];
+    for (let i = 0; i < n; i++) {
       const z = this.rand(-20, this.zEnd + 10);
-      const tx = this.trackCenterX(z);
-      const s = Math.random() > 0.5 ? 1 : -1;
-      const x = tx + s * this.rand(5, 50);
-      if (this.isOnTrack(x, z)) continue;
-      const scale = 0.5 + Math.random() * 0.8, rot = Math.random() * Math.PI * 2;
-      // (decided after the random numbers above, so every other tree stays where it was)
-      if (this.inChaseView(x, z)) continue;
-      positions.push({ x, z, scale, rot });
+      const side = Math.random() > 0.5 ? 1 : -1;
+      const x = this.trackCenterX(z) + side * this.rand(near, far);
+      if (this.isOnTrack(x, z) || (keepViewClear && this.inChaseView(x, z))) continue;
+      out.push({ x, z });
     }
-
-    // Canopy instances (3 layers per tree, but we'll do 1 instance per tree for perf)
-    const canopyInst = new THREE.InstancedMesh(coneGeo, pineMat, positions.length);
-    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, positions.length);
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const s = new THREE.Vector3();
-    const p = new THREE.Vector3();
-
-    for (let i = 0; i < positions.length; i++) {
-      const t = positions[i];
-      // Trunk
-      const gy = this.gy(t.x, t.z);
-      p.set(t.x, gy + t.scale * 0.75, t.z);
-      q.setFromEuler(new THREE.Euler(0, t.rot, 0));
-      s.set(t.scale, t.scale, t.scale);
-      m.compose(p, q, s);
-      trunkInst.setMatrixAt(i, m);
-
-      // Canopy
-      p.set(t.x, gy + t.scale * 2.2, t.z);
-      s.set(t.scale * 0.9, t.scale * 1.3, t.scale * 0.9);
-      m.compose(p, q, s);
-      canopyInst.setMatrixAt(i, m);
-    }
-    canopyInst.instanceMatrix.needsUpdate = true;
-    trunkInst.instanceMatrix.needsUpdate = true;
-    canopyInst.castShadow = true;
-    this.group.add(canopyInst);
-    this.group.add(trunkInst);
-
-    // Deciduous trees (round canopy)
-    const decGeo = new THREE.DodecahedronGeometry(1, 1);
-    const decMat = new THREE.MeshStandardMaterial({ color: 0x3a7a2a, flatShading: true });
-    decMat.userData.sway = true;
-    const decPositions: typeof positions = [];
-    for (let i = 0; i < 100 * this.lengthScale * Math.min(1, (this.options.trees ?? 1) * 1.5); i++) {
-      const z = this.rand(-10, this.zEnd);
-      const tx = this.trackCenterX(z);
-      const si = Math.random() > 0.5 ? 1 : -1;
-      const x = tx + si * this.rand(6, 45);
-      if (this.isOnTrack(x, z)) continue;
-      const scale = 0.8 + Math.random() * 0.7, rot = Math.random() * Math.PI * 2;
-      if (this.inChaseView(x, z)) continue;
-      decPositions.push({ x, z, scale, rot });
-    }
-
-    const decInst = new THREE.InstancedMesh(decGeo, decMat, decPositions.length);
-    const decTrunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, decPositions.length);
-    for (let i = 0; i < decPositions.length; i++) {
-      const t = decPositions[i];
-      const gy = this.gy(t.x, t.z);
-      p.set(t.x, gy + t.scale * 0.75, t.z);
-      q.setFromEuler(new THREE.Euler(0, t.rot, 0));
-      s.set(t.scale, t.scale * 1.2, t.scale);
-      m.compose(p, q, s);
-      decTrunkInst.setMatrixAt(i, m);
-
-      p.set(t.x, gy + t.scale * 2.5, t.z);
-      const cs = SEASON_LOOK[this.options.season ?? 'summer'].canopyScale;
-      s.set(t.scale * 1.2 * cs, t.scale * 0.9 * cs, t.scale * 1.2 * cs);
-      m.compose(p, q, s);
-      decInst.setMatrixAt(i, m);
-    }
-    decInst.instanceMatrix.needsUpdate = true;
-    decTrunkInst.instanceMatrix.needsUpdate = true;
-    decInst.castShadow = true;
-    this.decCanopy = decInst;
-    this.group.add(decInst);
-    this.group.add(decTrunkInst);
+    return out;
   }
 
-  // ---- INSTANCED BUSHES ----
-  private addInstancedBushes(): void {
-    const geo = new THREE.DodecahedronGeometry(0.5, 0);
-    const mat = new THREE.MeshStandardMaterial({ color: 0x3a6a28, flatShading: true });
-    mat.userData.sway = true;
-    const positions: THREE.Matrix4[] = [];
-    const m = new THREE.Matrix4();
+  /** Position + turn + size as a matrix (sy: height, s: width) */
+  private place(x: number, y: number, z: number, turn: number, s: number, sy: number, tilt = 0): THREE.Matrix4 {
+    return new THREE.Matrix4().compose(
+      new THREE.Vector3(x, y, z),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(tilt, turn, tilt * 0.6)),
+      new THREE.Vector3(s, sy, s));
+  }
 
-    for (let i = 0; i < 300 * this.lengthScale; i++) {
-      const z = this.rand(-10, this.zEnd);
-      const tx = this.trackCenterX(z);
-      const si = Math.random() > 0.5 ? 1 : -1;
-      const x = tx + si * this.rand(4, 25);
-      if (this.isOnTrack(x, z)) continue;
-      const sc = 0.5 + Math.random() * 0.8;
-      m.makeScale(sc, sc * 0.6, sc);
-      m.setPosition(x, this.gy(x, z) + sc * 0.15, z);
-      positions.push(m.clone());
+  private addInstancedTrees(): void {
+    const density = this.options.trees ?? 1;
+    const season = this.options.season ?? 'summer';
+    const snow = this.snowy;
+    const look = this.plants;
+    const trunks: THREE.Matrix4[] = [];
+
+    // Firs, in all sizes from sapling to full grown
+    const pines: THREE.Matrix4[] = [];
+    for (const { x, z } of this.scatter(400 * this.lengthScale * density, 5, 50, true)) {
+      const size = 0.65 + Math.pow(Math.random(), 1.5) * 1.35;
+      const slim = 0.8 + Math.random() * 0.25;
+      const turn = Math.random() * Math.PI * 2;
+      const y = this.gy(x, z);
+      trunks.push(this.place(x, y + 0.6 * size, z, turn, size, size));
+      pines.push(this.place(x, y + 2.05 * size, z, turn, size * 1.15 * slim, size * 1.45));
     }
+    const own = new THREE.Color(look.pine[0]);
+    const pine = plantField(pineGeometry(snow, own), plantMaterial(true, true, 5), pines, look.pine, snow, Math.random);
 
-    const inst = new THREE.InstancedMesh(geo, mat, positions.length);
-    positions.forEach((mx, i) => inst.setMatrixAt(i, mx));
-    inst.instanceMatrix.needsUpdate = true;
+    // Broadleaf trees. In winter they are bare branches, not brown balls
+    const bare = season === 'winter' && worldGround.region !== 'coast' && worldGround.region !== 'desert';
+    const crowns: THREE.Matrix4[] = [];
+    for (const { x, z } of this.scatter(100 * this.lengthScale * Math.min(1, density * 1.5), 6, 45, true)) {
+      const size = 0.9 + Math.random() * 0.8;
+      const turn = Math.random() * Math.PI * 2;
+      const y = this.gy(x, z);
+      trunks.push(this.place(x, y + 0.75 * size, z, turn, size, size * 1.2));
+      crowns.push(this.place(x, y + 2.55 * size, z, turn, size * (1.15 + Math.random() * 0.25), size * (1 + Math.random() * 0.2)));
+    }
+    const leaves = bare ? SEASON_LOOK.winter.canopy : season === 'summer' ? look.leaf : SEASON_LOOK[season].canopy;
+    const crown = plantField(
+      bare ? bareCrownGeometry() : crownGeometry(snow, new THREE.Color(leaves[0])),
+      plantMaterial(!bare, true, 5), crowns, leaves, bare ? 0 : snow, Math.random);
+
+    const trunkGeo = new THREE.CylinderGeometry(0.08, 0.15, 1.5, 6);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6a4a34, roughness: 0.95 });
+    trunkMat.userData.room = 5; // like the tree it carries
+    const trunk = new THREE.InstancedMesh(trunkGeo, trunkMat, trunks.length);
+    trunks.forEach((m, i) => trunk.setMatrixAt(i, m));
+    trunk.instanceMatrix.needsUpdate = true;
+    trunk.computeBoundingSphere();
+    for (const inst of [pine, crown, trunk]) {
+      if (!inst || !inst.count) continue;
+      inst.castShadow = true;
+      this.group.add(inst);
+    }
+  }
+
+  private addInstancedBushes(): void {
+    const look = this.plants;
+    const places = this.scatter(260 * this.lengthScale * look.bushAmount, 6, 34, false)
+      // Bushes grow in thickets with open ground between them, not evenly spread
+      .filter(({ x, z }) => valueNoise(x / 16, z / 16, 5) > 0.42)
+      .map(({ x, z }) => {
+        const size = 0.5 + Math.random() * 0.8;
+        return this.place(x, this.gy(x, z) - 0.05, z, Math.random() * Math.PI * 2, size, size * (0.8 + Math.random() * 0.4));
+      });
+    const own = new THREE.Color(look.bush[0]);
+    const inst = plantField(bushGeometry(this.snowy, own), plantMaterial(true, true, 3.5), places, look.bush, this.snowy, Math.random);
+    if (!inst) return;
     inst.castShadow = true;
     this.group.add(inst);
   }
 
-  // ---- INSTANCED ROCKS ----
   private addInstancedRocks(): void {
-    const geo = new THREE.DodecahedronGeometry(0.5, 0);
-    const mat = new THREE.MeshStandardMaterial({ color: 0x5a5a55, roughness: 0.95, flatShading: true });
-    const positions: THREE.Matrix4[] = [];
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-
-    for (let i = 0; i < 150 * this.lengthScale; i++) {
-      const z = this.rand(-10, this.zEnd);
-      const tx = this.trackCenterX(z);
-      const si = Math.random() > 0.5 ? 1 : -1;
-      const x = tx + si * this.rand(4, 30);
-      if (this.isOnTrack(x, z)) continue;
-      const sc = 0.3 + Math.random() * 0.8;
-      q.setFromEuler(new THREE.Euler(Math.random(), Math.random(), Math.random()));
-      m.compose(new THREE.Vector3(x, this.gy(x, z) + sc * 0.15, z), q, new THREE.Vector3(sc, sc * 0.5, sc));
-      positions.push(m.clone());
-    }
-
-    const inst = new THREE.InstancedMesh(geo, mat, positions.length);
-    positions.forEach((mx, i) => inst.setMatrixAt(i, mx));
-    inst.instanceMatrix.needsUpdate = true;
+    const look = this.plants;
+    const places = this.scatter(120 * this.lengthScale, 6, 34, false).map(({ x, z }) => {
+      // Mostly small stones, now and then a real boulder
+      const size = 0.3 + Math.pow(Math.random(), 3) * 1.3;
+      return this.place(x, this.gy(x, z), z, Math.random() * Math.PI * 2, size, size * (0.7 + Math.random() * 0.5), (Math.random() - 0.5) * 0.5);
+    });
+    const own = new THREE.Color(look.rock[0]);
+    const inst = plantField(rockGeometry(this.snowy, own), plantMaterial(true, false, 3.5), places, look.rock, this.snowy, Math.random);
+    if (!inst) return;
+    inst.castShadow = true;
     this.group.add(inst);
   }
 
-  // ---- INSTANCED GRASS ----
+  /**
+   * Grass: thousands of tufts in one draw call. Tall and thick at the foot of
+   * the gravel shoulder (nobody mows there), then in drifts across the land.
+   * Tufts further out are drawn wider: thinner than a game pixel, they would
+   * flicker as you drive past.
+   */
   private addInstancedGrass(): void {
-    const geo = new THREE.ConeGeometry(0.06, 0.3, 3);
-    const mat = new THREE.MeshStandardMaterial({ color: 0x4a7a35 });
-    mat.userData.sway = true;
-    const positions: THREE.Matrix4[] = [];
-    const m = new THREE.Matrix4();
-
-    for (let i = 0; i < 1000 * this.lengthScale; i++) {
-      const z = this.rand(-10, this.zEnd);
-      const tx = this.trackCenterX(z);
-      const x = tx + (Math.random() - 0.5) * 50;
-      if (this.isOnTrack(x, z)) continue;
-      const sy = 0.5 + Math.random() * 2;
-      m.makeScale(0.5 + Math.random(), sy, 0.5 + Math.random());
-      m.setPosition(x, this.gy(x, z) + 0.15, z);
-      positions.push(m.clone());
-    }
-
-    const inst = new THREE.InstancedMesh(geo, mat, positions.length);
-    positions.forEach((mx, i) => inst.setMatrixAt(i, mx));
-    inst.instanceMatrix.needsUpdate = true;
-    this.group.add(inst);
-
-    // Wildflower clusters
-    const flowerColors = [0xdddd44, 0xdd8844, 0xaa44aa, 0x4488dd, 0xdd4444];
-    for (const color of flowerColors) {
-      const fgeo = new THREE.SphereGeometry(0.05, 4, 3);
-      const fmat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.15 });
-      const fpos: THREE.Matrix4[] = [];
-      for (let i = 0; i < 30; i++) {
-        const z = this.rand(0, this.zEnd);
-        const tx = this.trackCenterX(z);
-        const x = tx + (Math.random() - 0.5) * 40;
-        if (this.isOnTrack(x, z)) continue;
-        m.makeTranslation(x, this.gy(x, z) + 0.1 + Math.random() * 0.1, z);
-        fpos.push(m.clone());
-      }
-      if (fpos.length > 0) {
-        const fi = new THREE.InstancedMesh(fgeo, fmat, fpos.length);
-        fpos.forEach((mx, i) => fi.setMatrixAt(i, mx));
-        fi.instanceMatrix.needsUpdate = true;
-        this.group.add(fi);
+    if (!this.track) return;
+    const look = this.plants;
+    const snow = this.snowy;
+    const len = this.track.totalLength;
+    const right = Math.sign(this.track.getTrackPoint(1).right.x) || 1;
+    const perMetre = 34 * look.grassAmount * this.detail * (snow ? 0.45 : 1);
+    const n = Math.min(24000, Math.round(len * perMetre));
+    const tufts: THREE.Matrix4[] = [];
+    const flowers: THREE.Matrix4[] = [];
+    for (let i = 0; i < n; i++) {
+      const z = this.rand(-15, this.zEnd + 5);
+      const side = Math.random() < 0.5 ? -1 : 1;
+      // Squared: most of it grows near the line, where you can see it
+      const r = Math.random();
+      const out = 0.7 + r * r * 30;
+      const edge = side < 0 ? FORMATION_LEFT : FORMATION_RIGHT;
+      const x = this.trackCenterX(z) + side * right * (edge + out);
+      if (this.isInClearZone(x, z) || this.options.blocked?.(x, z)) continue;
+      const shoulder = out < 2.4;
+      const drift = valueNoise(x / 7, z / 7, 21) * 0.7 + valueNoise(x / 2.3, z / 2.3, 22) * 0.3;
+      if (!shoulder && drift < 0.36) continue;
+      const y = this.gy(x, z) - 0.04;
+      const h = look.grassHeight * (0.5 + Math.random() * 0.6) * (shoulder ? 1.15 : 0.25 + drift * 0.95);
+      const w = (0.55 + Math.random() * 0.45) * (0.8 + out * 0.05) * Math.max(0.7, look.grassHeight * 1.5);
+      tufts.push(this.place(x, y, z, Math.random() * Math.PI * 2, w, h, (Math.random() - 0.5) * 0.3));
+      // Flowers grow in patches among the grass
+      if (look.flowers.length && !snow && valueNoise(x / 9, z / 9, 33) > 0.66 && Math.random() < 0.35) {
+        const s = 0.8 + Math.random() * 0.7 + out * 0.03;
+        flowers.push(this.place(x + 0.1, y, z + 0.1, Math.random() * Math.PI * 2, s, 0.7 + h));
       }
     }
+    const grass = plantField(grassGeometry(), plantMaterial(false, true, 1.5), tufts,
+      snow ? [0xd8d4c4, 0xc4bca4, 0xe6e8ea] : look.grass, 0, Math.random);
+    if (grass) { grass.receiveShadow = true; this.group.add(grass); }
+    const bloom = plantField(flowerGeometry(), plantMaterial(true, true, 1.5), flowers, look.flowers, 0, Math.random);
+    if (bloom) this.group.add(bloom);
   }
 
   /**
@@ -683,24 +588,5 @@ export class Environment {
       seed: this.terrain.seed,
     });
     if (ridges) this.group.add(ridges);
-  }
-
-  // ---- STARS ----
-  private addStars(): void {
-    const count = 400;
-    const pos = new Float32Array(count * 3);
-    const col = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const t = Math.random() * Math.PI * 2, p = Math.random() * Math.PI * 0.45, r = 180 + Math.random() * 60;
-      pos[i * 3] = r * Math.sin(p) * Math.cos(t);
-      pos[i * 3 + 1] = r * Math.cos(p) + 15;
-      pos[i * 3 + 2] = r * Math.sin(p) * Math.sin(t);
-      const b = 0.4 + Math.random() * 0.6;
-      col[i * 3] = b; col[i * 3 + 1] = b; col[i * 3 + 2] = b + Math.random() * 0.1;
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    this.group.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 1.5, sizeAttenuation: false, vertexColors: true })));
   }
 }

@@ -20,8 +20,7 @@ import { makeFullscreenButton } from './Fullscreen';
 import { openCredits } from './Credits';
 import { APP_VERSION, WHATS_NEW } from '../version';
 
-const BUTTON = `background: rgba(255,255,255,0.07); color: #ddd; border: 1px solid rgba(255,255,255,0.18); border-radius: 4px;
-  padding: 7px 12px; font: 500 11px var(--ui-font, 'Inter', sans-serif); letter-spacing: 1px; cursor: pointer;`;
+const BUTTON = 'background: rgba(34,16,48,0.62);'; // (on top of the .btn style in index.html)
 
 /** The title's own settings menu, made the first time it's opened */
 let settings: SettingsMenu | null = null;
@@ -60,10 +59,11 @@ export function addTitleMenu(title: HTMLElement): void {
   corner.id = 'title-corner';
   corner.style.cssText = 'position: absolute; top: 14px; right: 14px; z-index: 2; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end;';
   const fs = makeFullscreenButton(BUTTON);
-  if (fs) corner.appendChild(fs);
+  if (fs) { fs.className = 'btn'; corner.appendChild(fs); }
   const add = (label: string, onClick: () => void) => {
     const b = document.createElement('button');
     b.type = 'button';
+    b.className = 'btn';
     b.textContent = label;
     b.style.cssText = BUTTON;
     b.addEventListener('click', onClick);
@@ -79,15 +79,15 @@ export function addTitleMenu(title: HTMLElement): void {
   const foot = stop(document.createElement('div'));
   foot.id = 'title-foot';
   foot.style.cssText = `position: absolute; left: 14px; bottom: 12px; z-index: 2; max-width: min(420px, calc(100vw - 28px));
-    font: 11px var(--ui-font, 'Inter', sans-serif); color: #777; text-align: left;`;
+    font: 11px var(--ui-font, 'Inter', sans-serif); color: #fff; text-align: left;`;
   foot.innerHTML = `
-    <div data-news-panel style="display: none; margin-bottom: 8px; padding: 12px 14px; background: rgba(8,10,18,0.92);
-      border: 1px solid rgba(255,170,0,0.3); border-radius: 6px; color: #ccc; line-height: 1.5; cursor: default;">
+    <div data-news-panel style="display: none; margin-bottom: 8px; padding: 12px 14px; background: #1a2040;
+      border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; font-size: 13px; color: #d4d8e8; line-height: 1.5; cursor: default;">
       <div style="font-size: 10px; letter-spacing: 3px; color: #ffaa00; margin-bottom: 6px;">WHAT'S NEW IN ${news.version}</div>
       ${news.lines.map((l) => `<div style="margin-bottom: 4px;">• ${l}</div>`).join('')}
     </div>
-    <span style="letter-spacing: 1px;">v${APP_VERSION}</span>
-    <button data-news type="button" style="${BUTTON} padding: 4px 10px; margin-left: 8px; color: #ffcc77; border-color: rgba(255,170,0,0.4);">WHAT'S NEW</button>`;
+    <span style="font-weight: 600; text-shadow: 0 1px 2px #281430;">v${APP_VERSION}</span>
+    <button data-news type="button" class="btn" style="${BUTTON} margin-left: 8px;">WHAT'S NEW</button>`;
   const panel = foot.querySelector<HTMLElement>('[data-news-panel]')!;
   foot.querySelector('[data-news]')!.addEventListener('click', () => toggleWhatsNew(panel));
   title.appendChild(foot);

@@ -256,6 +256,12 @@ export class PassingTrain {
     }
   }
 
+  /** A train is on its way and will reach the grinder in the next few seconds */
+  nearing(grinderDist: number): boolean {
+    const gap = grinderDist - this.position;
+    return this.active && gap > 20 && gap < this.speed * 14;
+  }
+
   /** This pass is a celebration run: full track speed, a friendly toot-toot */
   private fullSpeed = false;
 
@@ -324,8 +330,8 @@ export class PassingTrain {
     const railMat = new THREE.MeshStandardMaterial({ color: 0x7a7a88, metalness: 0.7, roughness: 0.4 });
     const tieMat = new THREE.MeshStandardMaterial({ color: 0x4a3828, roughness: 0.9 });
     // Same gravel bed as the main track, slightly darker (less maintained line)
-    const ballastMat = createBallastMaterial(0xa8a49c);
-    const shoulderMat = createBallastMaterial(0x8e8a82);
+    const ballastMat = createBallastMaterial(0xcfc8bc);
+    const shoulderMat = createBallastMaterial(0xb4ab9c);
 
     const ballastGeo = createBallastGeometry(2.8, 4.4, 0.4, 5.3);
     const shoulderGeo = createBallastGeometry(1.0, 1.4, 0.12, 5.3);

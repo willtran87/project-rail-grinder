@@ -41,6 +41,11 @@ let grindMarkTexture: THREE.CanvasTexture | null = null;
 
 // Hot rail: freshly ground steel glows dull orange, then cools back to silver
 const HOT_COLOR = new THREE.Color(0xff5a14);
+const FRESH_COLOR = new THREE.Color(0xff8a2c);   // straight after the cut: brighter, yellower
+const COOLING_COLOR = new THREE.Color(0x8e1604); // the last dull cherry red before it goes dark
+const HOT_SURFACE = new THREE.Color(0x24120e);   // the steel itself while it glows: dark, so the glow isn't tinted pink by daylight
+const _hot = new THREE.Color();
+const _surface = new THREE.Color();
 const HEAT_COOL_TIME = 3.5;   // seconds to cool from fully hot to cold
 
 /**
@@ -92,6 +97,9 @@ export class RailSegment {
   private flashTimer: number = 0;
   /** 0..1 — how hot this stretch of rail is from grinding (glows orange) */
   private heat: number = 0;
+
+  /** How much the heat covers the steel's own colour (0..1), from applyGlow() */
+  private hotMix = 0;
 
   // Current look (sent to the batch by commit())
   private color = DAMAGED_COLOR.clone();
@@ -182,10 +190,17 @@ export class RailSegment {
     const h = this.heat;
     // Running band: fades in as the section is ground, and shows while hot
     this.shineOpacity = Math.max(this.bandOpacity, h);
-    this.shineEmissive.copy(SHINE_EMISSIVE).lerp(HOT_COLOR, h);
-    this.shineIntensity = SHINE_BASE_GLOW + h * 3.5; // > 1 → bloom
-    this.emissive.copy(this.baseEmissive).lerp(HOT_COLOR, h);
-    this.emissiveIntensity = this.baseEmissiveIntensity + h * 0.9;
+    // Real steel cools from orange through cherry red to dark, then it's grey
+    // again. (Blending straight from orange to bright steel gave salmon pink.)
+    _hot.copy(COOLING_COLOR).lerp(HOT_COLOR, Math.max(0, Math.min(1, (h - 0.25) / 0.45)))
+      .lerp(FRESH_COLOR, Math.max(0, (h - 0.7) / 0.3));
+    const x = Math.min(1, h / 0.28);
+    const mix = x * x * (3 - 2 * x); // how much of the colour is heat, not steel
+    this.hotMix = mix;
+    this.shineEmissive.copy(SHINE_EMISSIVE).lerp(_hot, mix);
+    this.shineIntensity = SHINE_BASE_GLOW * (1 - 1.6 * mix * (1 - mix)) + mix * h * 3.5; // > 1 → bloom
+    this.emissive.copy(this.baseEmissive).lerp(_hot, mix);
+    this.emissiveIntensity = this.baseEmissiveIntensity * (1 - mix * 0.6) + mix * h * 0.9;
     this.commit();
   }
 
@@ -265,7 +280,8 @@ export class RailSegment {
 
   /** Send the current look to the batch */
   private commit(): void {
-    this.batch.setLook(this.slot, this.color, this.metalness,
+    _surface.copy(this.color).lerp(HOT_SURFACE, this.hotMix * 0.9);
+    this.batch.setLook(this.slot, _surface, this.metalness,
       this.emissive, this.emissiveIntensity, this.roughness,
       this.shineEmissive, this.shineIntensity, this.shineOpacity);
     // Damage marks fade as the section is ground clean

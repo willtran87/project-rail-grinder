@@ -10,11 +10,12 @@ Everything the game does, in one place. The [README](../README.md) keeps only th
 4. **Hold SPACE to grind.** The grinder drives itself at a steady pace while you aim. Watch the two rail profile displays at the bottom.
 5. **Aim** at the orange damage zones on the profile: Q/E for the left stone, U/O for the right. The rails have separate damage and can be adjusted at the same time.
 6. **Set the pressure** with A/D (left) and J/L (right). More pressure removes more metal but builds heat, and overheated stones cut badly. Watch the heat gauge.
-7. **Don't over-grind.** Removing metal past the green target line sounds an alarm and flashes the profile red, and the damage is permanent.
-8. **Finish a section** when every 5 m stretch of both rails in it is 80%+ accurate (the track-map fill shows how close you are). The slow order lifts: "SLOW ORDER LIFTED — TRACK SPEED 60 MPH".
-9. **Beat the deadline.** Dispatch sends revenue trains through now and then, with a countdown. If a train arrives and you haven't cleared a section since the countdown started, it's delayed and costs a star.
-10. **Finish every section** to start the inspection pass, a camera sweep over your work.
-11. **Beat your best.** Your best stars, RQI and time on each job are saved and shown on the job cards.
+7. **Need another pass? Turn around.** The stones cut both ways. Near the end of a section press BACKSPACE while still holding SPACE: the stones lift, the train reverses, and they drop again to grind back. With the stones up, BACKSPACE lines you up at the end of the section instead.
+8. **Don't over-grind.** Removing metal past the green target line sounds an alarm and flashes the profile red, and the damage is permanent.
+9. **Finish a section** when every 5 m stretch of both rails in it is 80%+ accurate (the track-map fill shows how close you are). The slow order lifts: "SLOW ORDER LIFTED — TRACK SPEED 60 MPH".
+10. **Beat the deadline.** Dispatch sends revenue trains through now and then, with a countdown. If a train arrives and you haven't cleared a section since the countdown started, it's delayed and costs a star.
+11. **Finish every section** to start the inspection pass, a camera sweep over your work.
+12. **Beat your best.** Your best stars, RQI and time on each job are saved and shown on the job cards.
 
 ### Damage, combos and grades
 

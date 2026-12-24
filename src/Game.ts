@@ -37,7 +37,7 @@ import { AudioManager } from './audio/AudioManager';
 import { GuidedTutorial } from './ui/GuidedTutorial';
 import { TrackMap } from './ui/TrackMap';
 import { FloatingScore } from './ui/FloatingScore';
-import { RadioDispatch } from './ui/RadioDispatch';
+import { RadioDispatch, type RadioFacts } from './ui/RadioDispatch';
 import { InspectionReport } from './ui/InspectionReport';
 import { JobSelect, type JobDefinition } from './ui/JobSelect';
 import { CameraController } from './core/CameraController';
@@ -73,6 +73,7 @@ import { GhostReplay } from './session/GhostReplay';
 import { pickNextTarget } from './game/planning';
 import { fadeOut, fadeIn, showLoading, setLoadingProgress } from './ui/ScreenFade';
 import { goalsFor, goalsNote, type Goal } from './game/goals';
+import { warmUpHud } from './ui/warmHud';
 
 export class Game {
   // ---- Long-lived systems ----
@@ -247,7 +248,6 @@ export class Game {
     this.quality = next;
     saveAutoQuality(next); // start there next time too
     this.applyQuality();
-    this.engine.prewarm(false); // shadows on/off change shaders: compile in the background
     this.floatingScore.show(`GRAPHICS: ${next.toUpperCase()} (AUTO · G TO CHANGE)`, '#ffffff', undefined, undefined, 'low');
   }
 
@@ -265,15 +265,12 @@ export class Game {
   private applyQuality(): void {
     const q = QUALITY_PRESETS[this.quality];
     this.engine.bloomEnabled = q.bloom;
+    this.engine.edges.value = q.outlines ? 1 : 0;
     this.engine.fpsCap = q.fpsCap;
     this.engine.setPixelBoost(q.pixelBoost);
-    const sun = this.engine.directionalLight;
-    sun.castShadow = q.shadowMapSize > 0;
-    if (q.shadowMapSize > 0 && sun.shadow.mapSize.x !== q.shadowMapSize) {
-      sun.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
-      sun.shadow.map?.dispose(); // three.js re-creates it at the new size
-      sun.shadow.map = null;
-    }
+    // Only turning shadows ON mid-job needs new shaders: compile them in the
+    // background (the picture holds for a moment) rather than freezing
+    if (this.engine.setShadows(q.shadowMapSize, this.gameStarted) && this.gameStarted) this.engine.prewarm(false);
     this.groundMist.group.visible = q.mist;
     this.grindEffects.dustAmount = q.dustAmount;
   }
@@ -406,7 +403,7 @@ export class Game {
     this.jobSelect = new JobSelect();
     this.settingsMenu = new SettingsMenu({
       getQuality: () => this.quality,
-      cycleQuality: () => { this.quality = cycleQuality(this.quality); this.qualityManual = true; this.applyQuality(); this.engine.prewarm(false); },
+      cycleQuality: () => { this.quality = cycleQuality(this.quality); this.qualityManual = true; this.applyQuality(); },
       getColorblind: () => isColorblindMode(),
       toggleColorblind: () => { toggleColorblindMode(); },
     });
@@ -452,6 +449,9 @@ export class Game {
     // guided first job again: their jobs show the pre-job report and goals.)
     if (continueJob || loadStats().jobs > 0) { this.isFirstJob = false; this.guidedTutorial.setReplay(); }
     this.startJobSelect(continueJob);
+    // Get the browser ready to draw the HUD while the menu is being read (after
+    // the title's fade). Picked a job first? Then the loading screen waits for it
+    if (!continueJob) setTimeout(() => this.warmHud(), 700);
 
     // Register update loop
     this.engine.onUpdate(this.update.bind(this));
@@ -521,9 +521,6 @@ export class Game {
       this.quality = cycleQuality(this.quality);
       this.qualityManual = true;
       this.applyQuality();
-      // Shadows on/off changes every material's shader: recompile in the
-      // background (the picture holds for a moment) rather than freezing
-      this.engine.prewarm(false);
       this.floatingScore.show(`GRAPHICS: ${this.quality.toUpperCase()}`, '#ffffff');
     }
     if (this.input.wasKeyPressed('c')) {
@@ -567,14 +564,26 @@ export class Game {
 
     if (this.inspectionPass) {
       this.results.handleInspectionPass(dt);
+      const from = this.grinderPosition - 50, to = this.grinderPosition + 76;
       world.trackDetail?.update(this.grinderPosition);
-      world.bystanders?.update(dt, this.grinderPosition - 50, this.grinderPosition + 76);
+      world.bystanders?.update(dt, from, to);
+      world.crews?.update(dt, from, to);
+      world.wildlife?.update(dt, to, from, this.dayNight.darkness > 0.6);
       world.updateAtmosphere(dt);
+      // The world keeps moving: rails cool and stop flashing, sparks fall, rain
+      // and snow keep coming down (all of this used to freeze here, which left
+      // the last section glaring white until the report)
+      this.track.updateSegments(dt);
+      this.grindEffects.update(dt);
+      this.weather.update(dt, this.track.getTrackPoint(this.grinderPosition).position);
+      this.radioDispatch.update(dt, true);
+      this.updateTravelSounds(dt, 1);
       this.grinder.update(dt, this.dayNight.darkness);
       // The last slow-order sign is pulled, and a freight runs alongside at
       // full track speed over the finished line (#46)
       world.slowSigns?.update(dt);
-      this.moments.updateInspection();
+      if (this.results.running) this.moments.updateInspection();
+      else this.moments.idle(); // (the last section's groove ends with it)
       world.passingTrain.update(dt, this.grinderPosition, this.dayNight.darkness);
       this.input.endFrame();
       return;
@@ -623,26 +632,16 @@ export class Game {
     }
 
     // Update audio
-    if (this.audioReady) {
-      this.audio.setDieselSpeed(this.grinderSpeed,
-        this.isGrinding ? (this.stonePressure.left + this.stonePressure.right) / 200 : 0);
-      // Rail condition affects wheel sound — completed sections are smooth
-      const sec = this.track.getSectionIndex(this.grinderPosition);
-      const done = session.segmentCompleted;
-      const railCondition = (sec >= 0 && sec < done.length && done[sec]) ? 1.0 : 0.0;
-      this.audio.updateWheelSound(this.grinderSpeed, dt, railCondition);
-      // Route background sounds: birds / crickets / surf / traffic, rain, crossing bell
-      const w = this.weather;
-      this.audio.updateAmbience(dt, this.dayNight.darkness,
-        w.isRaining ? w.intensity : 0, w.isSnowing ? w.intensity : 0, world.crossingBell);
-    }
+    // (rail condition affects the wheel sound: completed sections are smooth)
+    const under = this.track.getSectionIndex(this.grinderPosition);
+    this.updateTravelSounds(dt, under >= 0 && session.segmentCompleted[under] ? 1 : 0);
 
     // Passing trains
     world.passingTrain.update(dt, this.grinderPosition, this.dayNight.darkness);
     this.events.updateJobEvents(dt);
 
     // Radio dispatch
-    this.radioDispatch.update(dt, this.hud.cardBusyUntil > performance.now() || !!this.hud.eventText);
+    this.radioDispatch.update(dt, this.hud.cardBusyUntil > performance.now() || !!this.hud.eventText, this.radioFacts);
 
     // Track map + next target
     // Normalize grinder position to the section area (offset to end of last section)
@@ -711,6 +710,37 @@ export class Game {
     this.input.endFrame();
   }
 
+  /**
+   * Engine, wheels and the sounds of the route (birds, surf, rain, the crossing bell)
+   * @param railCondition - 0 = rough rail, 1 = freshly ground and smooth
+   */
+  private updateTravelSounds(dt: number, railCondition: number): void {
+    if (!this.audioReady) return;
+    this.audio.setDieselSpeed(this.grinderSpeed,
+      this.isGrinding ? (this.stonePressure.left + this.stonePressure.right) / 200 : 0);
+    this.audio.updateWheelSound(this.grinderSpeed, dt, railCondition);
+    const w = this.weather;
+    this.audio.updateAmbience(dt, this.dayNight.darkness,
+      w.isRaining ? w.intensity : 0, w.isSnowing ? w.intensity : 0, this.world.crossingBell);
+  }
+
+  /** What's true right now, so the radio chatter fits it (ui/RadioDispatch.ts) */
+  private radioFacts = (): RadioFacts => {
+    const s = this.session;
+    let best = -1;
+    s.segmentStars.forEach((stars, i) => { if (stars === 3) best = i; });
+    return {
+      raining: this.weather.isRaining, snowing: this.weather.isSnowing,
+      night: this.dayNight.darkness > 0.6,
+      done: s.completedCount, total: this.sectionCount,
+      goodSection: best + 1,
+      slowOrderAhead: s.segmentSlowOrder.some((on, i) => on && i > this.track.getSectionIndex(this.grinderPosition)),
+      freightNear: this.world.passingTrain.nearing(this.grinderPosition),
+      fires: s.features.fires, fireBurning: this.fire.active,
+      trainDue: this.deadline.secondsLeft,
+    };
+  };
+
   // ---- Between jobs ----
 
   /** Show job selection and start a new job (`auto`: skip the menu and take this one) */
@@ -752,7 +782,9 @@ export class Game {
    *   1. fade to the curtain (the job menu already did this when a job was
    *      picked; then this step is instant) and show the loading bar
    *   2. build the world (rebuildForJob: the slow, blocking part)
-   *   3. wait while its shaders compile in the background (max ~4 s)
+   *   3. wait until its shaders are compiled and everything has reached the
+   *      graphics card (on a slow machine too: an early start just means
+   *      freezing during play instead). 20 s is only a safety net
    *   4. fade the curtain away, showing the pre-job report or the job
    * The game logic waits while `loading` is true.
    * (The play-test scripts call rebuildForJob directly, with no fade.)
@@ -775,7 +807,7 @@ export class Game {
           const t = performance.now() - started;
           // The bar creeps towards 90% while compiling, then jumps to full
           setLoadingProgress(0.3 + 0.6 * Math.min(1, t / 1500));
-          if (this.engine.isCompiling && t < 4000) { requestAnimationFrame(waitForShaders); return; }
+          if ((this.engine.isCompiling || !this.hudReady) && t < 20000) { requestAnimationFrame(waitForShaders); return; }
           setLoadingProgress(1);
           setTimeout(() => {
             this.loading = false;
@@ -785,6 +817,12 @@ export class Game {
         requestAnimationFrame(waitForShaders);
       }));
     });
+  }
+
+  /** The browser has everything it needs to draw the HUD (first job only: ui/warmHud.ts) */
+  hudReady = false;
+  private warmHud(): void {
+    if (!this.hudReady) void warmUpHud().then(() => { this.hudReady = true; });
   }
 
   /** Tear down current job and rebuild for a new one */
@@ -810,7 +848,10 @@ export class Game {
     this.grindEffects.stop();
     if (this.audioReady) this.audio.stopGrinding();
 
+    this.applyQuality(); // a preset changed mid-job is now applied in full (Engine.setShadows)
+    this.warmHud(); // (normally done already, behind the job menu)
     this.world.buildWorld(job);
+    this.grinding.startJob();
     this.hud.startJob(job); // HUD layers for this player, route colour
     this.moments.startJob(job); // set pieces placed on this track, fresh block chimes / groove
     this.hud.showLoadingTip(job);

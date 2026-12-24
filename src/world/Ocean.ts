@@ -31,6 +31,7 @@
 import * as THREE from 'three';
 import type { RailTrack } from '../rail/RailTrack';
 import type { SkyDome } from './SkyDome';
+import { grassGeometry } from './plants';
 
 const SHORE_OFFSET = 15;   // roughly where the water's edge is (m from track centre)
 const BEACH_START = 6.5;   // sand starts just past the track's grassy shoulder
@@ -112,6 +113,8 @@ const fragmentShader = /* glsl */ `
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform float uLight;     // overall brightness for time of day
+  uniform vec3 uMirror;     // what the open water mirrors: the sky above the horizon
+  uniform float uMirrorAmount; // 0 = noon (you see into the water), more when the sun is low
   varying vec3 vWorld;
   varying float vDist;
 
@@ -146,6 +149,11 @@ const fragmentShader = /* glsl */ `
     // Water colour by depth: sand showing through → turquoise → deep blue
     vec3 water = mix(uSandWater, uShallow, smoothstep(0.0, 2.5, dist));
     water = mix(water, uDeep, smoothstep(6.0, 60.0, dist)) * uLight;
+
+    // Low sun: the sea stops being turquoise and takes on the sky's colours,
+    // broken up by the swell
+    float swell = 0.5 + 0.5 * sin(dot(vWorld.xz, vec2(0.5, 0.31)) + slope.x * 9.0 + uTime * 0.6);
+    water = mix(water, uMirror * (0.62 + 0.3 * swell), uMirrorAmount * mix(0.45, 1.0, smoothstep(0.5, 9.0, dist)));
 
     // Fresnel: grazing view angles reflect the sky (less in the shallows, so
     // they stay turquoise instead of turning white)
@@ -363,13 +371,16 @@ function buildBeachDebris(track: RailTrack, side: number): THREE.Object3D[] {
     if (Math.random() < 0.55) {
       // A small cluster of rocks, mostly near the water
       const n = 1 + Math.floor(Math.random() * 4);
-      const base = 12 + Math.random() * 6;
+      // Either pebbly stones on the dry sand or boulders out in the surf.
+      // Nothing at 13-19 m: the chase camera flies along there
+      const surf = Math.random() < 0.6;
+      const base = surf ? 21 + Math.random() * 3 : 10 + Math.random() * 1.5;
       for (let i = 0; i < n; i++) {
         const lat = base + (Math.random() - 0.5) * 3;
         const along = (Math.random() - 0.5) * 4;
         const p = tp.position.clone().addScaledVector(tp.right, lat * side).addScaledVector(tp.forward, along);
-        const r = 0.25 + Math.random() * Math.random() * 0.8;
-        p.y = beachHeight(lat, d + along) + r * 0.2; // half-buried in the sand
+        const r = surf ? 0.4 + Math.random() * Math.random() * 1.1 : 0.12 + Math.random() * 0.22;
+        p.y = Math.max(beachHeight(lat, d + along), WATER_Y - 0.15) + r * 0.05; // half-buried in the sand
         e.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
         rocks.push(m.compose(p, q.setFromEuler(e), s.set(r, r * (0.5 + Math.random() * 0.4), r * (0.8 + Math.random() * 0.4))).clone());
       }
@@ -410,30 +421,11 @@ function buildBeachDebris(track: RailTrack, side: number): THREE.Object3D[] {
     inst.receiveShadow = true;
     out.push(inst);
   };
-  make(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: 0x9a9284, flatShading: true }), rocks, true);
+  make(new THREE.DodecahedronGeometry(1, 0), new THREE.MeshLambertMaterial({ color: 0xb0a28c, flatShading: true }), rocks, true);
   make(new THREE.CylinderGeometry(0.11, 0.17, 1, 5), new THREE.MeshLambertMaterial({ color: 0xa8987c, flatShading: true }), logs, false);
-  make(tuftGeometry(), new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide }), tufts, false,
-    [0x8f9c52, 0xa3a862, 0x7c8c48, 0xb4ae70, 0x96a458]);
+  make(grassGeometry().scale(0.6, 0.5, 0.6), new THREE.MeshLambertMaterial({ color: 0xffffff, vertexColors: true }), tufts, false,
+    [0xb4bc6c, 0xc6c67c, 0xa0ae60, 0xd6cc8c, 0xb8c270]);
   return out;
-}
-
-/** A clump of grass: a few thin blades leaning out from the middle */
-function tuftGeometry(): THREE.BufferGeometry {
-  const pos: number[] = [];
-  const blades = 7;
-  for (let i = 0; i < blades; i++) {
-    const a = (i / blades) * Math.PI * 2 + i * 0.7;
-    const lean = 0.18 + (i % 3) * 0.08;
-    const h = 0.38 + (i % 4) * 0.07;
-    const w = 0.05;
-    const cx = Math.cos(a), cz = Math.sin(a);
-    // a thin triangle: wide at the root, pointed tip leaning outward
-    pos.push(-cz * w, 0, cx * w, cz * w, 0, -cx * w, cx * lean, h, cz * lean);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
-  return geo;
 }
 
 export class Ocean {
@@ -455,13 +447,15 @@ export class Ocean {
       THREE.UniformsLib.fog,
       {
         uTime: { value: 0 },
-        uDeep: { value: new THREE.Color(0x0e3a5c) },
+        uDeep: { value: new THREE.Color(0x1f6f9c) },
         uShallow: { value: new THREE.Color(0x3cbcb4) },
         uSandWater: { value: new THREE.Color(0x9cc4b0) },
         uSky: { value: new THREE.Color(0xa8ddf0) },
         uSunDir: { value: new THREE.Vector3(0, 1, 0) },
         uSunColor: { value: new THREE.Color(0xffffff) },
         uLight: { value: 1 },
+        uMirror: { value: new THREE.Color(0xffffff) },
+        uMirrorAmount: { value: 0 },
       },
     ]);
     const water = new THREE.Mesh(
@@ -484,6 +478,11 @@ export class Ocean {
     u.uSky.value.copy(horizon);
     u.uSunDir.value.copy(sky.uniforms.uSunDir.value);
     u.uSunColor.value.copy(sky.uniforms.uSunColor.value);
+    u.uMirror.value.copy(sky.uniforms.uMid.value).lerp(horizon, 0.35);
+    // (y of the sun's direction: about 0.25 at dawn and dusk, 0.7 by day)
+    // Under a grey sky the sea turns grey too
+    u.uMirrorAmount.value = Math.max(0.65 * sky.uniforms.uOvercast.value,
+      0.75 * (1 - THREE.MathUtils.smoothstep(sky.uniforms.uSunDir.value.y, 0.25, 0.6)));
     // Brightness from how bright the horizon is (day ≈ 1, night ≈ 0.15)
     const lum = horizon.r * 0.3 + horizon.g * 0.59 + horizon.b * 0.11;
     u.uLight.value = 0.15 + Math.min(1, lum * 1.4);

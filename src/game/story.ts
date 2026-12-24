@@ -46,7 +46,8 @@ const KEY = 'story-v1';
 /** The next beat to play (or null), given how many jobs are done */
 export function nextStoryBeat(jobsDone: number): StoryBeat | null {
   const seen = loadJSON<string[]>(KEY, []);
-  return STORY.find((b) => b.afterJobs <= jobsDone && !seen.includes(b.id)) ?? null;
+  // ("First day?" is only for a first day: someone with an older save skips it)
+  return STORY.find((b) => b.afterJobs <= jobsDone && !seen.includes(b.id) && !(b.id === 'hello' && jobsDone > 0)) ?? null;
 }
 
 export function markStorySeen(id: string): void {

@@ -21,7 +21,6 @@
  */
 
 import * as THREE from 'three';
-import { createTrainBodyTexture, createRoughnessMap } from './ProceduralTextures';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
 
 /** Half the distance between the wheels' running circles (m) */
@@ -54,32 +53,51 @@ const LABEL_ROWS = 16;
 export interface GrinderCar { group: THREE.Group; offset: number; halfLength: number; }
 
 /**
- * Grime: darken and brown the paint toward the bottom of each car (where
- * brake dust, ballast dust and grinding fines collect), plus a little soot on
- * the roof. Done in the shader from the part's height above the rail, so it
- * costs nothing extra to draw and works on merged meshes.
+ * The paint job, worked out in the shader from each part's height and place
+ * along the car. It costs nothing extra to draw, works on merged meshes, and
+ * lines up from car to car, so the whole train reads as one design:
  *
- * `position.y` in the shader is the height inside the car (the merged meshes
- * are stored in car space), so the grime stays put however the car moves.
+ *   lining   (body paint only) a charcoal band along the bottom of every car
+ *            with a white pinstripe above it
+ *   panels   (body paint only) each steel sheet is a touch lighter or darker
+ *            than the next, with a soft shine near its top
+ *   grime    brown toward the bottom, where brake dust, ballast dust and
+ *            grinding fines collect, in streaks; a little soot on the roof
+ *
+ * `position` in the shader is the place inside the car (the merged meshes are
+ * stored in car space), so the paint stays put however the car moves.
  */
-function addGrime(mat: THREE.MeshStandardMaterial, name: string): void {
+function addPaint(mat: THREE.MeshStandardMaterial, name: string, lining: boolean): void {
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey.bind(mat);
   mat.onBeforeCompile = (shader, renderer) => {
     prevCompile.call(mat, shader, renderer);
-    shader.vertexShader = 'varying float vGrimeY;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\n  vGrimeY = position.y;');
-    shader.fragmentShader = 'varying float vGrimeY;\n' + shader.fragmentShader.replace(
+    shader.vertexShader = 'varying vec3 vCarPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n  vCarPos = position;');
+    shader.fragmentShader = `varying vec3 vCarPos;
+      float carHash(float n) { return fract(sin(n * 91.7) * 4375.5); }
+      ` + shader.fragmentShader.replace(
       '#include <color_fragment>', `#include <color_fragment>
-      // 1 at the bottom of the body, 0 from about 3 m up
-      float grime = 1.0 - smoothstep(0.9, 3.1, vGrimeY);
+      ${lining ? `
+      // Steel sheets 1.9 m long, none quite the same shade
+      float sheet = floor(vCarPos.z / 1.9 + 0.5);
+      diffuseColor.rgb *= 0.95 + 0.09 * carHash(sheet + 3.0);
+      diffuseColor.rgb *= 1.0 + 0.1 * smoothstep(2.3, 2.85, vCarPos.y);
+      // Charcoal band and white pinstripe
+      float band = step(${DECK_Y.toFixed(2)}, vCarPos.y) * step(vCarPos.y, 1.58);
+      float pin = step(1.58, vCarPos.y) * step(vCarPos.y, 1.66);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.038, 0.048), band);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.86, 0.82), pin);` : ''}
+      // 1 at the bottom of the body, 0 from about 2.6 m up, running down in streaks
+      float streak = carHash(floor(vCarPos.z * 5.0)) * 0.5 + carHash(floor(vCarPos.z * 1.7) + 40.0) * 0.5;
+      float grime = 1.0 - smoothstep(0.9, 1.9 + 0.9 * streak, vCarPos.y);
       // a little exhaust soot on the roofs
-      float soot = smoothstep(3.5, 4.3, vGrimeY) * 0.35;
-      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.58, 0.5, 0.41), grime * 0.85);
+      float soot = smoothstep(3.5, 4.3, vCarPos.y) * 0.22;
+      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.56, 0.45), grime * 0.7);
       diffuseColor.rgb *= 1.0 - soot;`);
   };
-  // A different shader from the un-grimed version: give it its own cache key
-  mat.customProgramCacheKey = () => prevKey() + '|grime-' + name;
+  // A different shader from the plain version: give it its own cache key
+  mat.customProgramCacheKey = () => prevKey() + '|paint-' + name;
 }
 
 /** Texture with every car number on it (rows), for side plates and number boards */
@@ -134,12 +152,10 @@ export class RailGrinder {
 
   constructor() {
     this.group = new THREE.Group();
-    const bodyTex = createTrainBodyTexture('#eed202', 512, 256, {});
-    const roughTex = createRoughnessMap();
     const labelTex = createLabelTexture();
 
     this.m = {
-      body: new THREE.MeshStandardMaterial({ color: 0xeed202, metalness: 0.15, roughness: 0.55, map: bodyTex, roughnessMap: roughTex }),
+      body: new THREE.MeshStandardMaterial({ color: 0xeed202, metalness: 0.05, roughness: 0.5 }),
       bodyDk: new THREE.MeshStandardMaterial({ color: 0xccb502, metalness: 0.12, roughness: 0.6 }),
       frame: new THREE.MeshStandardMaterial({ color: 0x1e1e1e, metalness: 0.5, roughness: 0.7 }),
       fmid: new THREE.MeshStandardMaterial({ color: 0x3a3a3a, metalness: 0.35, roughness: 0.65 }),
@@ -167,13 +183,12 @@ export class RailGrinder {
       // Slightly self-lit so the number boards read at night.
       label: new THREE.MeshStandardMaterial({ map: labelTex, emissiveMap: labelTex, emissive: 0xffffff, emissiveIntensity: 0.35, roughness: 0.6 }),
     };
-    // Grime toward the bottom of every car (body paint, trim, and all the
-    // plain parts merged into the shared per-vertex material)
-    addGrime(this.vertexMat, 'parts');
-    addGrime(this.m.body as THREE.MeshStandardMaterial, 'body');
-    addGrime(this.m.bodyDk as THREE.MeshStandardMaterial, 'trim');
+    // Lining and grime (body paint and trim), and grime alone on all the
+    // plain parts merged into the shared per-vertex material
+    addPaint(this.vertexMat, 'parts', false);
+    addPaint(this.m.body as THREE.MeshStandardMaterial, 'body', true);
+    addPaint(this.m.bodyDk as THREE.MeshStandardMaterial, 'body', true);
 
-    this.bodyTex = bodyTex;
     // Built back to front: the order (and so the index in `cars`) matters to
     // setUpgrades and the car numbers
     this.buildRearCab(-42); this.buildWater(-26); this.buildGrind(-12); this.buildGrind(0);
@@ -194,16 +209,9 @@ export class RailGrinder {
   /** A quick lift-and-drop (crossing into the next section while grinding) */
   hopStones(): void { this.hop = 0.35; }
 
-  private bodyTex: THREE.Texture | null = null;
-
   /** Repaint the consist (career → paint schemes) */
   setLivery(bodyHex: string, trim: number): void {
-    const body = this.m.body as THREE.MeshStandardMaterial;
-    const tex = createTrainBodyTexture(bodyHex, 512, 256, {});
-    this.bodyTex?.dispose();
-    this.bodyTex = tex;
-    body.map = tex;
-    body.color.set(bodyHex);
+    (this.m.body as THREE.MeshStandardMaterial).color.set(bodyHex);
     (this.m.bodyDk as THREE.MeshStandardMaterial).color.setHex(trim);
   }
 
@@ -539,13 +547,22 @@ export class RailGrinder {
    * Without this the consist alone was ~4,000 draw calls; now it is ~6 per car.
    */
   private reg(g: THREE.Group, off: number, hl: number) {
+    // The paint job goes by a point's height in the car (see addPaint), so
+    // move each body part's offset out of its transform and into its shape
+    for (const o of g.children as THREE.Mesh[]) {
+      if (!o.isMesh || (o.material !== this.m.body && o.material !== this.m.bodyDk)) continue;
+      o.updateMatrix();
+      o.geometry.applyMatrix4(o.matrix);
+      o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1);
+    }
     bakeStatic(g, {
       keep: new Set<THREE.Object3D>([...this.grindModules, ...this.stoneSets.map((s) => s.group)]),
       // ~20 plain paint/metal materials → one draw call per car
       vertexMaterial: this.vertexMat,
       // headlights and beacons change brightness every frame: keep their materials
-      // (and the trim colour changes with the paint scheme)
-      animated: new Set<THREE.Material>([this.m.hl, this.m.beacon, this.m.bodyDk]),
+      // (and body paint and trim change colour with the paint scheme, and have
+      // the lining painted on: see addPaint)
+      animated: new Set<THREE.Material>([this.m.hl, this.m.beacon, this.m.body, this.m.bodyDk]),
       // all shadows from one shadow-only mesh per car
       shadowProxy: true,
     });
