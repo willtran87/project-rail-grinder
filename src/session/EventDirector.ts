@@ -321,7 +321,7 @@ export class EventDirector {
       const cars = [pos - 26, pos + 38];
       const car = cars.reduce((a, b) => (Math.abs(b - fire.dist) < Math.abs(a - fire.dist) ? b : a));
       reach = Math.abs(car - fire.dist) < 18 && Math.abs(g.grinderSpeed) < 1;
-      const tp = g.track.getTrackPoint(Math.max(0.1, Math.min(g.track.totalLength - 0.1, car)));
+      const tp = g.track.getTrackPoint(car);
       fire.setSpraying(spraying && reach, tp.position.clone().addScaledVector(tp.right, -1.6).setY(tp.position.y + 3.4));
       this.fireBurnTime += dt;
       if (this.fireBurnTime > (s.crew.firewatch ? 40 : 25) && !this.fireFined) {

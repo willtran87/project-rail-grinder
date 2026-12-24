@@ -12,6 +12,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { SHADOW_LAYER } from './bakeStatic';
 import { separateShadowMaterials } from './shadowDepth';
 import { FramePacer } from './framePacing';
+import { VIEW_DISTANCE } from './viewDistance';
 
 /** How many times to divide the screen resolution for the pixel look.
  *  3 = each "pixel" is 3x3 screen pixels. Adjust for more/less chunky. */
@@ -379,7 +380,7 @@ export class Engine {
       60,
       window.innerWidth / window.innerHeight,
       0.5,  // higher near plane prevents z-fighting
-      800
+      VIEW_DISTANCE
     );
     this.camera.position.set(0, 5, 10);
     this.camera.lookAt(0, 0, 0);
@@ -426,7 +427,7 @@ export class Engine {
     const quadMat = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: this.renderTarget.texture }, tDepth: { value: this.renderTarget.depthTexture },
-        uNearFar: { value: new THREE.Vector2(this.camera.near, this.camera.far) },
+        uNearFar: { value: this.nearFar.set(this.camera.near, this.camera.far) },
         uLowRes: this.lowRes, uEdges: this.edges, uExposure: this.exposure, uVignette: this.vignette,
         ...this.grade, ...this.fx,
       },
@@ -740,6 +741,15 @@ export class Engine {
     this.onResize();
   }
   private pixelBoost = 0;
+
+  /** How far the camera sees (m): the usual distance, unless you say otherwise */
+  setViewDistance(metres = VIEW_DISTANCE): void {
+    if (this.camera.far === metres) return;
+    this.camera.far = metres;
+    this.camera.updateProjectionMatrix();
+    this.nearFar.y = metres; // (the output shader works out depths from it)
+  }
+  private nearFar = new THREE.Vector2();
 
   private onResize(): void {
     const w = window.innerWidth;

@@ -30,6 +30,8 @@ import { SlowOrderSigns } from '../world/SlowOrderSigns';
 import { Landmarks, type Occupancy } from '../world/Landmarks';
 import { ConsistLights } from '../world/ConsistLights';
 import { PassingTrain } from '../world/PassingTrain';
+import { Signals } from '../world/Signals';
+import { WorkLimits } from '../world/WorkLimits';
 import type { JobDefinition } from '../ui/JobSelect';
 import { disposeObject3D } from '../core/dispose';
 import type { Region } from '../types/rail';
@@ -73,6 +75,8 @@ export class WorldBuilder {
   landmarks: Landmarks | null = null;   // route landmarks + level crossings
   crossingBell = 0;                     // 0..1, from the level crossings
   passingTrain!: PassingTrain;
+  signals: Signals | null = null;
+  private workLimits: WorkLimits | null = null;
   /** Bridges and tunnels on this job's line */
   structures: Structures | null = null;
   /** Tie plates, clips and weld collars around the consist */
@@ -148,8 +152,7 @@ export class WorldBuilder {
   /** World position of the grinder (lighting/shadows/mist follow this) */
   grinderFocus(): THREE.Vector3 {
     const g = this.game;
-    const d = Math.max(0.1, Math.min(g.trackLength - 0.1, g.grinderPosition));
-    return this._focus.copy(this.track.getTrackPoint(d).position);
+    return this._focus.copy(this.track.getTrackPoint(g.grinderPosition).position);
   }
 
   /**
@@ -254,7 +257,7 @@ export class WorldBuilder {
       const tp = this.track.getTrackPoint(d);
       const x = tp.position.x, z = tp.position.z, rx = tp.right.x, rz = tp.right.z;
       return landmarks.blocks(x, z) || landmarks.blocks(x + rx * 5, z + rz * 5) || landmarks.blocks(x - rx * 8, z - rz * 8);
-    });
+    }, (river) => landmarks.inTheWayOf(river.line, river.half, job.scenery === 'coast' ? -12 : -Infinity));
     scene.add(this.structures.group);
     const structures = this.structures;
     // The chase and side cameras keep out of cutting banks and tunnel hills (CameraController.keepClear)
@@ -315,10 +318,21 @@ export class WorldBuilder {
       season: this.season,
       clearSide: coast ? { side: -1, beyond: 7 } : undefined,
       blocked: (x, z) => landmarks.blocks(x, z) || structures.blocks(x, z) || platformBlocks(x, z),
+      river: (x, z) => structures.riverEdge(x, z),
+      road: (x, z) => landmarks.roadNear(x, z),
       snow: g.weather.snowCover,
       ...REGION_SCENERY[job.region],
     });
     scene.add(this.environment.group);
+    // Now there's ground to lay them on: the roads, out to the horizon (and the city's skyline)
+    landmarks.finish(groundHeightAt, (x, z) => structures.riverEdge(x, z));
+    // Signal lamps, and the boards at the two ends of the job
+    if (this.signals) { scene.remove(this.signals.mesh); disposeObject3D(this.signals.mesh); }
+    this.signals = new Signals([...landmarks.signalHeads, ...this.environment.signalHeads]);
+    scene.add(this.signals.mesh);
+    if (this.workLimits) { scene.remove(this.workLimits.group); disposeObject3D(this.workLimits.group); }
+    this.workLimits = new WorkLimits(this.track);
+    scene.add(this.workLimits.group);
     if (coast) {
       this.ocean = new Ocean(this.track, -1);
       scene.add(this.ocean.group);
@@ -339,7 +353,7 @@ export class WorldBuilder {
     // Scenery that never moves: work out where everything is once, then tell
     // Three.js to stop recomputing it every frame (see freezeStatic)
     for (const o of [this.environment.group, this.structures.group, this.track.group,
-      this.trackDetail.group, this.passingTrain.adjacentTrack, this.ocean?.group]) {
+      this.trackDetail.group, this.passingTrain.adjacentTrack, this.ocean?.group, this.workLimits.group]) {
       if (o) freezeStatic(o);
     }
 
@@ -373,8 +387,10 @@ export class WorldBuilder {
     this._occGrinder.to = pos + 76 + 45 + Math.max(0, v) * LEAD_SECONDS;
     const freight = this.passingTrain.span();
     if (freight) {
-      this._occFreight.from = freight.rear - 10;
-      this._occFreight.to = freight.front + freight.speed * LEAD_SECONDS;
+      const lead = freight.front + freight.dir * freight.speed * LEAD_SECONDS;
+      const tail = freight.rear - freight.dir * 10;
+      this._occFreight.from = Math.min(lead, tail);
+      this._occFreight.to = Math.max(lead, tail);
       occ.push(this._occFreight);
     }
     return occ;
@@ -389,16 +405,16 @@ export class WorldBuilder {
     const g = this.game;
     const pts = this._shelterPts;
     const n = pts.length / 2;
-    const len = g.trackLength;
     for (let i = 0; i < n; i++) {
-      const d = Math.max(0.1, Math.min(len - 0.1, g.grinderPosition - 50 + i * 1.5));
-      const p = this.track.getTrackPoint(d).position;
+      const p = this.track.getTrackPoint(g.grinderPosition - 50 + i * 1.5).position;
       pts[i * 2] = p.x;
       pts[i * 2 + 1] = p.z;
     }
     // radius 1.7 m at 1.5 m spacing covers the 3.1 m-wide cars; roofs are ~4.4 m up
     g.weather.setShelter(pts, n, 1.7, 4.4);
   }
+
+  private _mainTrain = { front: 0, rear: 0 }; // the consist, for the signals
 
   /** Sky, sun, fog, colour grade and ground mist — all follow time of day and the grinder */
   updateAtmosphere(dt: number): void {
@@ -414,6 +430,9 @@ export class WorldBuilder {
     this.updateWeatherShelter();
     this.consistLights.update(this.track, g.grinderPosition, dark, g.weather.haze);
     this.crossingBell = this.landmarks?.update(dt, this.crossingOccupancy(), g.grinderPosition, dark) ?? 0;
+    this._mainTrain.front = g.grinderPosition + 76;
+    this._mainTrain.rear = g.grinderPosition - 50;
+    this.signals?.update(this._mainTrain, this.passingTrain.span());
     g.groundMist.update(dt, focus, g.dayNight.fogColor, g.dayNight.currentName);
     this.ocean?.update(dt, g.dayNight.sky, g.dayNight.fogColor);
     // Dust takes on the colour of the air around it: pale tan by day, dim at night
@@ -443,11 +462,11 @@ export class WorldBuilder {
     const cam = g.engine.camera.position;
     let best = Infinity, bestD = g.grinderPosition;
     for (let d = g.grinderPosition - 90; d <= g.grinderPosition + 110; d += 2) {
-      const p = this.track.getTrackPoint(Math.max(0.1, Math.min(g.trackLength - 0.1, d))).position;
+      const p = this.track.getTrackPoint(d).position;
       const dd = (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2;
       if (dd < best) { best = dd; bestD = d; }
     }
-    const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(g.trackLength - 0.1, bestD)));
+    const tp = this.track.getTrackPoint(bestD);
     const side = (cam.x - tp.position.x) * tp.right.x + (cam.z - tp.position.z) * tp.right.z;
     const inside = side > -3.6 && side < 8.6 && cam.y - tp.position.y < 6;
     st.update(dt, bestD, inside);
@@ -476,7 +495,7 @@ export class WorldBuilder {
     if (this.cuttingTimer > 0 || !this.track) return this.cutting;
     this.cuttingTimer = 0.25;
     const g = this.game;
-    const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(g.trackLength - 0.1, g.grinderPosition)));
+    const tp = this.track.getTrackPoint(g.grinderPosition);
     const at = (side: number) => groundHeightAt(tp.position.x + tp.right.x * side, tp.position.z + tp.right.z * side);
     const lower = Math.min(at(16), at(-16)) - GROUND_LEVEL;
     this.cutting = Math.max(0, Math.min(1, (lower - 1) / 3));
@@ -498,7 +517,10 @@ export class WorldBuilder {
     // Dawn: frost in the mountains, sea fog on the coast
     this.dawnAmount += ((g.dayNight.currentName.toLowerCase() === 'dawn' ? 1 : 0) - this.dawnAmount) * Math.min(1, dt * 0.5);
     const seaFog = g.currentJob?.region === 'coast' ? 1 - 0.45 * this.dawnAmount : 1;
-    if (g.results.vistaTime < 0) g.dayNight.fogScale = (g.session.mods.includes('fog') ? 0.4 : 1) * seaFog;
+    if (g.results.vistaTime < 0) {
+      g.dayNight.fogScale = (g.session.mods.includes('fog') ? 0.4 : 1) * seaFog;
+      g.engine.setViewDistance();
+    }
     if (this.atmos && g.grinder) {
       const open = g.currentJob?.region === 'prairie' || g.currentJob?.region === 'desert';
       const wind = 0.3 + g.weather.intensity * 0.9 + (open ? 0.3 : 0);
@@ -546,7 +568,7 @@ export class WorldBuilder {
     const hot = g.gameStarted && g.isGrinding ? Math.max(0, (g.stoneHeat - 30) / 70) : 0;
     this.hazeLevel += (hot - this.hazeLevel) * Math.min(1, dt * 2);
     if (this.hazeLevel > 0.01) {
-      const tp = this.track.getTrackPoint(Math.max(0.1, Math.min(g.trackLength - 0.1, g.grinderPosition + 6)));
+      const tp = this.track.getTrackPoint(g.grinderPosition + 6);
       // Smaller and fainter the further away the stones are
       const dist = cam.position.distanceTo(tp.position);
       const v = this._fxVec.copy(tp.position).project(cam);

@@ -113,17 +113,37 @@ const LOOKS: Record<Region, TerrainLook> = {
 
 /** Distances across the track (m, + = right) where grid columns go: dense near the track */
 const COLUMNS = [
-  -420, -320, -240, -180, -140, -110, -88, -70, -56, -45, -36, -29, -24.5, -21, -18.2,
+  -1500, -1000, -640, -420, -320, -240, -180, -140, -110, -88, -70, -56, -45, -36, -29, -24.5, -21, -18.2,
   -16.8, -16, -15, -14, -13.2, -12, -10.4, -9, -8, -7.2, -6.6, -6.1, -5.6, -5.1, -4.6, -4.1, -3.6,
   -2.4, 0, 2.4, 5, 7.4, 8.6, 9.1, 9.6, 10.1, 10.6, 11.1, 11.6, 12.2, 13, 14, 15.2, 16.4,
-  17.8, 18.6, 19.5, 20.4, 21.2, 22.6, 25, 28.5, 33, 39, 46, 55, 66, 80, 98, 120, 150, 190, 240, 320, 420,
+  17.8, 18.6, 19.5, 20.4, 21.2, 22.6, 25, 28.5, 33, 39, 46, 55, 66, 80, 98, 120, 150, 190, 240, 320, 420, 640, 1000, 1500,
 ];
+
+/** Rows of ground further than 320 m past the ends of the job (m from the end) */
+const FAR_ROWS: number[] = [];
+for (let far = 340; far <= 760; far += 20) FAR_ROWS.push(far);
+FAR_ROWS.push(820, 900, 1000, 1120, 1280, 1500, 1800, 2200);
+
+/** A road near some spot on the ground */
+export interface RoadNear {
+  /** Metres from the edge of the road (0 = on it) */
+  away: number;
+  /** Metres from the track, following the road */
+  out: number;
+  /** The nearest point on its centre line (world) */
+  x: number;
+  z: number;
+}
 
 export interface TerrainOptions {
   /** Which side stays flat for the sea: -1 left, 1 right; beyond = metres from the centre */
   clearSide?: { side: -1 | 1; beyond: number };
   /** Places that must stay at GROUND_LEVEL (landmarks, roads, bridges, platforms) */
   blocked?: (x: number, z: number) => boolean;
+  /** Metres from a spot to the nearest river's edge (negative = in the water): the ground dips to hold it */
+  river?: (x: number, z: number) => number;
+  /** The nearest road that runs off across the land, if there's one close by: the ground is levelled for it */
+  road?: (x: number, z: number) => RoadNear | null;
   /** Snow on the ground (hides crop fields) */
   snow?: number;
   /** Fallback when the region is unknown: 0 = flat country, 1+ = hilly */
@@ -190,12 +210,15 @@ export class Terrain {
     this.seed = Math.floor(Math.abs(zEnd * 13.7 + centre(zEnd) * 7.1)) % 9973 + 1;
     this.roadSide = opts.clearSide?.side === -1 ? 1 : -1;
 
-    // ---- rows: every 2 m along the track (3 m on Low), every 10 m beyond its ends ----
+    // ---- rows: every 2 m along the track (3 m on Low), every 10 m beyond its
+    // ends, then wider and wider out past where the haze hides everything ----
     const step = (opts.detail ?? 1) < 0.75 ? 3 : 2;
     const zs: number[] = [];
+    for (const far of FAR_ROWS) zs.unshift(zStart - far);
     for (let z = zStart - 320; z < zStart - 20; z += 10) zs.push(z);
     for (let z = zStart - 20; z < zEnd + 20; z += step) zs.push(z);
-    for (let z = zEnd + 20; z <= zEnd + 330; z += 10) zs.push(z);
+    for (let z = zEnd + 20; z <= zEnd + 320; z += 10) zs.push(z);
+    for (const far of FAR_ROWS) zs.push(zEnd + far);
     const rows = zs.length;
     this.rowZ = new Float32Array(zs);
     this.rowCx = new Float32Array(rows);
@@ -245,7 +268,7 @@ export class Terrain {
         const k = j * cols + i;
         const x = this.rowCx[j] + COLUMNS[i] * this.rowStretch[j] * this.rightSign;
         const { h, road } = this.shape(x, zs[j], COLUMNS[i], w);
-        this.heights[k] = h;
+        this.heights[k] = this.carve(x, zs[j], h, centre);
         this.road[k] = road;
       }
     }
@@ -296,6 +319,26 @@ export class Terrain {
       road *= smooth(0.38, 0.48, valueNoise(z / 90, 3.3, this.seed + 7)) * keep;
     }
     return { h: GROUND_LEVEL + h, road };
+  }
+
+  /** Level the ground along the roads and dig the river beds */
+  private carve(x: number, z: number, natural: number, centre: (z: number) => number): number {
+    let h = natural;
+    const road = this.opts.road?.(x, z);
+    if (road && road.away < 32) {
+      // The road's own height: flat by the crossing, then up and down with
+      // the land under its centre line. Its verges blend into the ground.
+      const far = smooth(110, 300, Math.abs(road.out));
+      const own = far > 0 ? this.shape(road.x, road.z, (road.x - centre(road.z)) * this.rightSign, 0).h - GROUND_LEVEL : 0;
+      const level = GROUND_LEVEL + own * far;
+      h = level + (h - level) * smooth(3, 6 + far * 26, road.away);
+    }
+    const river = this.opts.river?.(x, z) ?? Infinity;
+    if (river < 45) {
+      // A shallow valley down to the water, and a bed under it
+      h = GROUND_LEVEL + (h - GROUND_LEVEL) * smooth(8, 45, river) - 1.1 * (1 - smooth(-2.5, 1.5, river));
+    }
+    return h;
   }
 
   /** Row index i such that rowZ[i] <= z < rowZ[i+1] (clamped) */

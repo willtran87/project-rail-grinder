@@ -29,7 +29,7 @@
  */
 
 import * as THREE from 'three';
-import type { RailTrack } from '../rail/RailTrack';
+import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 import type { SkyDome } from './SkyDome';
 import { grassGeometry } from './plants';
 
@@ -46,6 +46,30 @@ const BEACH_STEP = 2;      // ...and beach cross-sections (finer, for the dunes)
 function smooth(a: number, b: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
+}
+
+/** The coast carries on this far past both ends of the job (m) */
+const COAST_ON = 1500;
+/**
+ * Distances to build the coast's cross-sections at: every `step` metres along
+ * the job, wider apart further out.
+ */
+function coastSections(len: number, step: number): number[] {
+  const out: number[] = [];
+  let u = 0;
+  while (u < COAST_ON) { u += u < 120 ? step : u < 700 ? 12 : 60; out.unshift(-u); }
+  for (let d = 0; d < len; d += step) out.push(d);
+  for (u = 0; u < COAST_ON; u += u < 120 ? step : u < 700 ? 12 : 60) out.push(len + u);
+  return out;
+}
+
+/** The track centre at any distance, even past the end of the line (it carries straight on) */
+function alongTrack(track: RailTrack, d: number): { p: THREE.Vector3; right: THREE.Vector3 } {
+  const on = Math.max(-RUN_ON, Math.min(track.totalLength + RUN_ON, d));
+  const tp = track.getTrackPoint(on);
+  const p = tp.position.clone().addScaledVector(tp.forward, d - on);
+  // Flatten "right" to horizontal so banking doesn't tilt the sea
+  return { p, right: new THREE.Vector3(tp.right.x, 0, tp.right.z).normalize() };
 }
 
 /** How far the shoreline is pushed out (+) or in (−) at track distance d (m) */
@@ -198,17 +222,10 @@ function buildWater(track: RailTrack, side: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const dists: number[] = [];
   const indices: number[] = [];
-  // Extend 300m past both ends of the track so the sea doesn't stop early
-  const len = track.totalLength;
   const near = WATER_NEAR, far = SEA_REACH;
   let i = 0;
-  for (let d = -300; d <= len + 300; d += STEP) {
-    const tp = track.getTrackPoint(Math.max(0.1, Math.min(len - 0.1, d)));
-    const p = tp.position.clone();
-    if (d < 0) p.addScaledVector(tp.forward, d);
-    if (d > len) p.addScaledVector(tp.forward, d - len);
-    // Flatten "right" to horizontal so banking doesn't tilt the sea
-    const right = new THREE.Vector3(tp.right.x, 0, tp.right.z).normalize();
+  for (const d of coastSections(track.totalLength, STEP)) {
+    const { p, right } = alongTrack(track, d);
     positions.push(p.x + right.x * near * side, WATER_Y, p.z + right.z * near * side);
     positions.push(p.x + right.x * far * side, WATER_Y, p.z + right.z * far * side);
     // How far out the sand dips under the water here (see beachHeight)
@@ -238,15 +255,9 @@ function buildBeach(track: RailTrack, side: number): THREE.BufferGeometry {
   const lats: number[] = [];
   const indices: number[] = [];
   const rows = BEACH_ROWS.length;
-  const len = track.totalLength;
   let ring = 0;
-  for (let d = -300; d <= len + 300; d += BEACH_STEP) {
-    const tp = track.getTrackPoint(Math.max(0.1, Math.min(len - 0.1, d)));
-    // Past the ends, carry straight on
-    const p = tp.position.clone();
-    if (d < 0) p.addScaledVector(tp.forward, d);
-    if (d > len) p.addScaledVector(tp.forward, d - len);
-    const right = new THREE.Vector3(tp.right.x, 0, tp.right.z).normalize();
+  for (const d of coastSections(track.totalLength, BEACH_STEP)) {
+    const { p, right } = alongTrack(track, d);
     for (let k = 0; k < rows; k++) {
       const lat = BEACH_ROWS[k];
       positions.push(p.x + right.x * lat * side, beachHeight(lat, d), p.z + right.z * lat * side);
@@ -397,10 +408,8 @@ function buildBeachDebris(track: RailTrack, side: number): THREE.Object3D[] {
   // Marram-grass tufts along the dunes, thickest near the track
   for (let d = -40; d < len + 40; d += 0.8 + Math.random() * 1.6) {
     const lat = BEACH_START + 0.4 + Math.random() * Math.random() * 4.5;
-    const tp = track.getTrackPoint(Math.max(0.1, Math.min(len - 0.1, d)));
+    const tp = track.getTrackPoint(d);
     const p = tp.position.clone().addScaledVector(tp.right, lat * side);
-    if (d < 0) p.addScaledVector(tp.forward, d);
-    if (d > len) p.addScaledVector(tp.forward, d - len);
     p.y = beachHeight(lat, d) - 0.03;
     const k = 0.9 + Math.random() * 0.8;
     e.set(0, Math.random() * Math.PI * 2, 0);

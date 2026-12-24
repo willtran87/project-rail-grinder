@@ -69,7 +69,9 @@ describe('makeTunnelImpulse', () => {
 
   it('never has a sample beyond full scale', () => {
     for (const ch of makeTunnelImpulse(44100, 1.6, seeded(7))) {
-      for (const v of ch) expect(Math.abs(v)).toBeLessThan(1.5);
+      let peak = 0; // (one check for the loudest sample: there are 70,000 of them)
+      for (const v of ch) peak = Math.max(peak, Math.abs(v));
+      expect(peak).toBeLessThan(1.5);
     }
   });
 });

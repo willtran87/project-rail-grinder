@@ -7,7 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { bakeStatic } from './bakeStatic';
-import { RailTrack } from '../rail/RailTrack';
+import { RailTrack, RUN_ON } from '../rail/RailTrack';
 
 describe('bakeStatic', () => {
   function model() {
@@ -88,10 +88,13 @@ describe('RailTrack lookup table (getTrackPoint)', () => {
     expect(a.position.distanceTo(b.position)).toBeGreaterThan(50);
   });
 
-  it('clamps beyond either end', () => {
-    expect(track.getTrackPoint(-10).position.distanceTo(track.getTrackPoint(0).position)).toBeLessThan(1e-6);
-    const end = track.getTrackPoint(track.totalLength).position.clone();
-    expect(track.getTrackPoint(track.totalLength + 50).position.distanceTo(end)).toBeLessThan(1e-6);
+  it('runs on past both ends of the job, and clamps only at the end of the run-on', () => {
+    const start = track.getTrackPoint(0).position.clone();
+    expect(track.getTrackPoint(-10).position.distanceTo(start)).toBeCloseTo(10, 1);
+    for (const [end, past] of [[-RUN_ON, -RUN_ON - 50], [track.totalLength + RUN_ON, track.totalLength + RUN_ON + 50]]) {
+      const p = track.getTrackPoint(end).position.clone();
+      expect(track.getTrackPoint(past).position.distanceTo(p)).toBeLessThan(0.3); // (one step of the table)
+    }
   });
 });
 
@@ -101,10 +104,10 @@ describe('batched rails', () => {
     undefined, 5, 20,
   );
 
-  it('draws all rails in a single mesh (plus one for the running bands)', () => {
+  it('draws all rails in a single mesh (plus the running bands, and the simple rails far past the ends)', () => {
     const meshes: THREE.Mesh[] = [];
     track.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && !(m as THREE.InstancedMesh).isInstancedMesh) meshes.push(m); });
-    expect(meshes.length).toBe(2);
+    expect(meshes.length).toBe(3);
   });
 
   it('rail vertices sit on the two rails, gauge apart', () => {
@@ -133,7 +136,8 @@ describe('batched rails', () => {
       }
     }
     expect(changed).toBeGreaterThan(0);
-    const perSlot = snapshot.length / (track.segmentCount * 2);
+    // (every segment on the job, both rails, and 100 m more of them past each end)
+    const perSlot = snapshot.length / ((track.segmentCount + (2 * 100) / 5) * 2);
     expect(Math.floor(firstChanged / perSlot)).toBe(7);
     expect(Math.floor(lastChanged / perSlot)).toBe(7);
     expect(pos.updateRanges.length).toBeGreaterThan(0); // only that slice is re-uploaded

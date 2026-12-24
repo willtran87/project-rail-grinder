@@ -26,6 +26,7 @@ import { JOBS, loadLongHaul, saveLongHaul, type JobDefinition } from '../ui/JobS
 import { jobStars, EVENT_PAY } from '../game/rules';
 import { recordResult, loadRecords, formatTime } from '../game/progress';
 import { saveJSON } from '../core/storage';
+import { FAR_VIEW } from '../core/viewDistance';
 import { planBonus, longHaulBonus, LONG_HAUL_SHIFTS } from '../game/depth';
 import { modifierPay, earnSaver, session, weekKey } from '../game/engage';
 import {
@@ -93,7 +94,8 @@ export class JobResults {
   /** Where the inspection pass ends (m along the track) */
   private get runEnd(): number {
     const g = this.game;
-    return Math.min(g.trackLength - 76, g.track.sectionOffset + g.sectionCount * GAME_SECTION_LENGTH + 30);
+    // (the job is signed off, so it may run on past the work limits: the line does)
+    return g.track.sectionOffset + g.sectionCount * GAME_SECTION_LENGTH + 30;
   }
 
   /** Every section is done: celebrate the last one, then run the line for the cameras */
@@ -132,7 +134,7 @@ export class JobResults {
   private celebrate(dt: number): void {
     const g = this.game;
     g.grinderSpeed *= Math.exp(-1.6 * dt);
-    g.grinderPosition = Math.min(g.trackLength - 75, g.grinderPosition + g.grinderSpeed * dt);
+    g.grinderPosition += g.grinderSpeed * dt; // (past the work limit is fine now: the line goes on)
     this.placeCars();
     g.camera.update(dt, g.track, g.grinderPosition, g.grinderSpeed);
     if (this.fading || performance.now() - this.finishedAt < CELEBRATE_MS) return;
@@ -175,13 +177,14 @@ export class JobResults {
     // The consist rolls the last few metres to a stop
     if (g.grinderSpeed > 0) {
       g.grinderSpeed = Math.max(0, g.grinderSpeed - 3 * dt);
-      g.grinderPosition = Math.min(g.trackLength - 75, g.grinderPosition + g.grinderSpeed * dt);
+      g.grinderPosition += g.grinderSpeed * dt;
       this.placeCars();
     }
     const from = g.track.sectionOffset;
     g.camera.updateVista(g.track, from, g.grinderPosition, Math.min(1, this.vistaTime / (VISTA_SECONDS - 0.5)));
     // Push the fog back as the camera rises, so the whole line is visible
     g.dayNight.fogScale = 1 + Math.min(1, this.vistaTime / 3) * 1.8;
+    g.engine.setViewDistance(FAR_VIEW); // (and see as far as that: the line, and the land beyond it)
     if (this.vistaTime > VISTA_PHOTO_AT && !this.captureRequested) {
       this.captureRequested = true;
       g.engine.captureFrame().then((b) => { this.resultFrame = b; });
@@ -254,10 +257,9 @@ export class JobResults {
   /** Put every car on its wheels at grinderPosition */
   private placeCars(): void {
     const g = this.game;
-    const clampDist = (d: number) => Math.max(0.1, Math.min(g.trackLength - 0.1, d));
     for (const car of g.grinder.cars) {
-      const frontPt = g.track.getTrackPoint(clampDist(g.grinderPosition + car.offset + car.halfLength));
-      const rearPt = g.track.getTrackPoint(clampDist(g.grinderPosition + car.offset - car.halfLength));
+      const frontPt = g.track.getTrackPoint(g.grinderPosition + car.offset + car.halfLength);
+      const rearPt = g.track.getTrackPoint(g.grinderPosition + car.offset - car.halfLength);
       car.group.position.lerpVectors(rearPt.position, frontPt.position, 0.5);
       const fwd = this._tmpVec.subVectors(frontPt.position, rearPt.position).normalize();
       const right = this._tmpVec2.crossVectors(this._worldUp, fwd).normalize();
