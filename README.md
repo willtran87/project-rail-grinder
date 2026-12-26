@@ -2,6 +2,23 @@
 
 A browser game about the railroad work nobody sees: you drive a rail grinding train and restore worn, rusty track to its correct shape with precision grindstones. Aim the stones, set the pressure, watch the heat, and clear each section before the next freight train is due. Seven routes across the US (on fictional railroads), a career with pay, upgrades and ranks, and an ending to work towards. Built with Three.js and TypeScript. Everything, including the art, sound and music, is generated in code.
 
+**Play online:** [willtran87.github.io/project-rail-grinder](https://willtran87.github.io/project-rail-grinder/)
+
+![Staying on Track pixel-art title screen with rail grinding train at sunset](docs/screenshots/title.png)
+
+| Northern Tier Hi-Line — Marias Pass | Pacific Shoreline Coast Sub — Surf to SLO |
+| :---: | :---: |
+| ![Grinding head checks through snowy Montana mountains at dusk with dual rail profile gauges](docs/screenshots/marias-pass.jpg) | ![Grinding corrugation along the golden-hour California coastline beside the Pacific Ocean](docs/screenshots/pacific-coast.jpg) |
+| *Aim both stones onto gauge-corner head checks while managing cold steel and stone heat.* | *Restore corrugated coastal rail along the Pacific before the next revenue freight arrives.* |
+
+## Highlights
+
+- **Precision dual-rail grinding**: Independently aim and pressurize left and right grindstones against live rail profile graphs across five wear types (general wear, corrugation, head checks, gauge-face wear, and flattened crowns) without over-grinding.
+- **Seven US corridors & career progression**: Work fictional railroads across Kansas prairie, Montana's Marias Pass, Chicago's Clearing Yard, the California coast, Mojave desert, Stevens Pass, and West Virginia coal country — earning pay, upgrades, crew hires, custom paint, and the three-shift **Grand Contract** finale.
+- **Living railway & hazards**: Shifting dawn-to-night cycles, rain and snow, working signals, passing freight trains, level crossings, lineside fires, work crews, broken rails, and switches to clear safely.
+- **Extra modes**: Quick Shift, Practice Yard, Daily Contract, Weekly Challenge, Long Haul, Seasonal Events, and shareable random route codes.
+- **100% procedural**: Three.js 3D scenes with pixel-art downscaling, procedural textures, Canvas 2D rail profiles, and Web Audio diesel, grinding, horn, and adaptive music synthesis — no external media assets.
+
 ## Quick start
 
 ```bash
