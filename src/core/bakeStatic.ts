@@ -16,9 +16,9 @@
  *     invisible, shadow-only mesh (layer SHADOW_LAYER), so the shadow map
  *     needs one draw call per model instead of one per material.
  *
- * Parts that move on their own (like the grinder's drop-down stone modules)
- * are passed in `keep` and left alone. Lights and other non-mesh children are
- * never touched.
+ * Parts that move on their own are passed in `keep` and left alone (to draw
+ * those together too, see movingParts.ts). Lights and other non-mesh children
+ * are never touched.
  *
  * Tiny parts (bolts, rivets, thin rods) also stop casting shadows: at the
  * game's pixel resolution their shadows are smaller than one pixel anyway,
@@ -29,18 +29,23 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /**
- * Objects on this layer are drawn only into the shadow map: the sun's shadow
- * camera sees layer 0 and this one, the main camera only layer 0 (Engine).
+ * Objects on this layer are drawn only into the shadow map. (Three.js asks the
+ * view's camera, not the sun's, which layers to draw shadows of: see
+ * castShadowLayer in shadowDepth.ts.)
  */
 export const SHADOW_LAYER = 1;
 
-export interface BakeOptions {
-  /** Meshes to leave as they are (they move, or need their own material) */
-  keep?: Set<THREE.Object3D>;
+/** Parts too small to throw a shadow you could see don't cast one */
+export interface ShadowLimits {
   /** Parts whose longest side is shorter than this (metres) cast no shadow */
   minShadowSize?: number;
   /** Rods/plates thinner than this (second-longest side, metres) cast no shadow */
   minShadowThickness?: number;
+}
+
+export interface BakeOptions extends ShadowLimits {
+  /** Meshes to leave as they are (they move, or need their own material) */
+  keep?: Set<THREE.Object3D>;
   /**
    * Merge all plain materials into this one (made by createVertexPbrMaterial).
    * Materials in `animated` are left alone, because their values change at run time.
@@ -62,7 +67,7 @@ const _emissive = new THREE.Color();
  * Make a geometry mergeable with the others: same attributes (position,
  * normal, uv) and always indexed. Returns a new geometry in `root` space.
  */
-function prepare(src: THREE.BufferGeometry, matrix: THREE.Matrix4): THREE.BufferGeometry {
+export function prepare(src: THREE.BufferGeometry, matrix: THREE.Matrix4): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', src.getAttribute('position').clone());
   const normal = src.getAttribute('normal');
@@ -80,6 +85,14 @@ function prepare(src: THREE.BufferGeometry, matrix: THREE.Matrix4): THREE.Buffer
   if (!normal) geo.computeVertexNormals();
   geo.applyMatrix4(matrix);
   return geo;
+}
+
+/** Is this part big enough for its shadow to be seen? (See ShadowLimits) */
+export function castsVisibleShadow(geo: THREE.BufferGeometry, { minShadowSize = 0.35, minShadowThickness = 0.06 }: ShadowLimits): boolean {
+  geo.computeBoundingBox();
+  _box.copy(geo.boundingBox!).getSize(_size);
+  const dims = [_size.x, _size.y, _size.z].sort((a, b) => b - a);
+  return dims[0] >= minShadowSize && dims[1] >= minShadowThickness;
 }
 
 /** Can this material's look be stored per vertex? */
@@ -149,8 +162,6 @@ let shadowOnlyMaterial: THREE.MeshBasicMaterial | null = null;
  */
 export function bakeStatic(root: THREE.Object3D, opts: BakeOptions = {}): number {
   const keep = opts.keep ?? new Set<THREE.Object3D>();
-  const minSize = opts.minShadowSize ?? 0.35;
-  const minThick = opts.minShadowThickness ?? 0.06;
 
   root.updateMatrixWorld(true);
   _inv.copy(root.matrixWorld).invert();
@@ -179,13 +190,7 @@ export function bakeStatic(root: THREE.Object3D, opts: BakeOptions = {}): number
     const geo = prepare(mesh.geometry, _rel);
     usedGeos.add(mesh.geometry);
 
-    let cast = mesh.castShadow;
-    if (cast) {
-      geo.computeBoundingBox();
-      _box.copy(geo.boundingBox!).getSize(_size);
-      const dims = [_size.x, _size.y, _size.z].sort((a, b) => b - a);
-      if (dims[0] < minSize || dims[1] < minThick) cast = false;
-    }
+    let cast = mesh.castShadow && castsVisibleShadow(geo, opts);
     if (cast && opts.shadowProxy) {
       const s = new THREE.BufferGeometry();
       s.setAttribute('position', geo.getAttribute('position').clone());

@@ -9,12 +9,14 @@
  *   BROKEN RAIL a red flag and a glowing crack on the rail: the consist must
  *               stop short of it and wait while it's welded.
  *
- * The people themselves come from figures.ts, merged per figure (see bakeStatic).
+ * The people themselves come from figures.ts. Everyone and everything here is
+ * drawn in one go (see core/movingParts.ts).
  */
 
 import * as THREE from 'three';
 import type { RailTrack } from '../rail/RailTrack';
-import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { createVertexPbrMaterial } from '../core/bakeStatic';
+import { MovingParts } from '../core/movingParts';
 import { groundHeightAt } from './Terrain';
 import { addArm, addFigure, SHOULDER } from './figures';
 
@@ -31,7 +33,6 @@ export class TrackCrews {
   readonly crews: Crew[] = [];
   /** Broken-rail marker (null if this job has none) */
   brokenRail: { dist: number; group: THREE.Group; glow: THREE.Mesh; fixed: boolean } | null = null;
-  private vmat = createVertexPbrMaterial();
   private mats = {
     vest: new THREE.MeshStandardMaterial({ color: 0xff7a10, emissive: 0x552000, emissiveIntensity: 0.6, roughness: 0.6 }),
     stripe: new THREE.MeshStandardMaterial({ color: 0xe8f0c8, emissive: 0xc8d8a0, emissiveIntensity: 0.35 }),
@@ -52,6 +53,11 @@ export class TrackCrews {
   constructor(private track: RailTrack, crewDists: number[], brokenAt: number | null) {
     for (const d of crewDists) this.crews.push(this.buildCrew(d));
     if (brokenAt !== null) this.buildBrokenRail(brokenAt);
+    // Bodies step back and arms wave; the truck, the board and the flag stay put
+    const movers = this.crews.flatMap((c) => c.workers.flatMap((w) => [w.root.children[0], w.arm]));
+    new MovingParts(this.group, movers, {
+      vertexMaterial: createVertexPbrMaterial(), keep: new Set(this.brokenRail ? [this.brokenRail.glow] : []),
+    });
   }
 
   private place(obj: THREE.Object3D, dist: number, lateral: number): void {
@@ -77,7 +83,6 @@ export class TrackCrews {
     const m = this.mats;
     addFigure(body, { top: m.vest, legs: m.pants, skin: m.skin, shoes: m.shoes, stripes: m.stripe,
       hat: { material: m.hat, kind: 'hard hat' } });
-    bakeStatic(body, { vertexMaterial: this.vmat });
     root.add(body);
     // Right arm pivots at the shoulder so it can wave
     const arm = new THREE.Group();
@@ -88,7 +93,6 @@ export class TrackCrews {
       this.box(arm, 0.03, 0.75, 0.03, m.pole, 0, -0.8, 0.03);
       this.box(arm, 0.02, 0.3, 0.42, m.flag, 0, -1.02, 0.25);
     }
-    bakeStatic(arm, { vertexMaterial: this.vmat });
     root.add(arm);
     return { root, arm, home: 0, phase: Math.random() * 6 };
   }
@@ -116,7 +120,6 @@ export class TrackCrews {
     this.box(truck, 1.2, 0.12, 0.25, this.mats.sign, 0, 2.36, 1.3); // light bar
     for (const x of [-0.95, 0.95]) for (const z of [-1.6, 1.7]) this.box(truck, 0.25, 0.7, 0.7, dark, x, 0.35, z);
     this.box(truck, 1.8, 0.25, 0.3, this.mats.stripe, 0, 0.55, -2.6); // hi-rail wheel frame
-    bakeStatic(truck, { vertexMaterial: this.vmat, animated: new Set([this.mats.sign]) });
     this.place(truck, dist + 9, -8.5);
     group.add(truck);
     // "MEN WORKING" board 50 m before the crew
@@ -124,7 +127,6 @@ export class TrackCrews {
     this.box(sign, 0.06, 1.6, 0.06, this.mats.pole, 0, 0.8, 0);
     const board = this.box(sign, 0.06, 0.7, 0.7, this.mats.sign, 0, 1.8, 0);
     board.rotation.x = Math.PI / 4; // diamond
-    bakeStatic(sign, { vertexMaterial: this.vmat, animated: new Set([this.mats.sign]) });
     this.place(sign, dist - 50, -3.6);
     group.add(sign);
     this.group.add(group);
@@ -137,7 +139,6 @@ export class TrackCrews {
     const flag = new THREE.Group();
     this.box(flag, 0.04, 1.4, 0.04, this.mats.pole, 0, 0.7, 0);
     this.box(flag, 0.02, 0.32, 0.5, this.mats.flag, 0, 1.25, 0.25);
-    bakeStatic(flag, { vertexMaterial: this.vmat });
     this.place(flag, dist - 6, -2.0);
     group.add(flag);
     // The crack: a hot glowing sliver on the left rail head

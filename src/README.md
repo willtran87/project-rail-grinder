@@ -22,7 +22,8 @@ src/
 │   ├── Groove.ts            # "In the groove" after ~5 s on target: gold sparks, music layer, closer camera
 │   ├── SetPieceDirector.ts  # Plays each route's hand-made set pieces (radio line, time of day, 3★ bonus)
 │   ├── Celebrations.ts      # Section done: slow-order sign pulled, crews wave, freight toots past
-│   └── GhostReplay.ts       # "Watch best run": the saved ghost replayed with the director camera
+│   ├── GhostReplay.ts       # "Watch best run": the saved ghost replayed with the director camera
+│   └── OpeningCinematic.ts  # The opening film: builds its world, then moves camera, trains and sky (game.opening)
 ├── core/
 │   ├── Engine.ts            # Three.js renderer, scene, camera, pixel-art pipeline
 │   ├── InputManager.ts      # Keyboard and mouse state tracking
@@ -36,6 +37,12 @@ src/
 │   ├── viewDistance.ts      # How far the camera draws (further in the closing shot)
 │   ├── quality.ts           # Graphics quality presets (key G)
 │   ├── bakeStatic.ts        # Merges a model's fixed parts into one mesh per material
+│   ├── movingParts.ts       # Merges a model WITH its moving parts: one mesh per material, parts moved in the shader
+│   ├── inView.ts            # Only sends the scenery in view (grass, trees, ties, rails, ground) to the graphics card
+│   ├── weld.ts              # Stores corners that triangles share only once
+│   ├── shadowDepth.ts       # A shadow material per kind of mesh, and the shadow-only layer
+│   ├── slices.ts            # Long jobs a little at a time (function* + yield), so loading never freezes the page
+│   ├── shaderWarmUp.ts      # Gets every shader and model onto the graphics card while loading
 │   ├── framePacing.ts       # Even time steps: matches game time to the screen's refresh rhythm
 │   ├── performance.test.ts  # Tests for the merging, batched rails and track lookup
 │   └── dispose.ts           # Frees GPU memory of discarded scene objects
@@ -50,6 +57,8 @@ src/
 │   ├── meta.ts              # Grades/medals, route condition, ghost, leaderboard, stats, liveries
 │   ├── achievements.ts      # 18 achievements and their checks
 │   ├── story.ts             # Dispatcher story beats by career progress
+│   ├── openingPlan.ts       # The opening film's script: shots, words, light and trains, timed in bars of music
+│   ├── openingSeen.ts       # Whether the opening should play (first start, or asked for)
 │   ├── lessons.ts           # Staged tutorial: one new mechanic per early job
 │   ├── depth.ts             # Track classes, curves, stone grades, grind plan, weather, regrowth, emergencies, long haul
 │   ├── engage.ts            # Modifiers, weekly challenge, ranks, depot, museum, photo challenges, login, savers, next goal
@@ -83,10 +92,14 @@ src/
 │   ├── Ocean.ts             # Coast job: wave shader sea + beach following the track
 │   ├── SlowOrderSigns.ts    # Yellow speed boards that flip green when cleared
 │   ├── Landmarks.ts         # Per-route landmarks + level crossings (gates, bell, cars)
+│   ├── cityPlan.ts          # Chicago's street plan: avenues, streets, blocks, corners (pure maths)
+│   ├── CityStreets.ts       # Paves that plan (streets, pavements, bridges, parks, parked cars) and picks each block's buildings
+│   ├── carPark.ts           # The beach car park's measurements and how a car drives in, parks and leaves (pure maths)
 │   ├── acrossLine.ts        # The course of a road or river: square to the track, then off to the horizon
 │   ├── Signals.ts           # Signal lamps: red while a train is on the stretch ahead, else green (1 draw)
 │   ├── WorkLimits.ts        # The boards at the two ends of the job (2 draws)
 │   ├── reality.test.ts      # Tests for roads / rivers, signals and trains that come from out of sight
+│   ├── cityPlan / carPark / hills .test.ts # Tests for the street plan, the parking car, and the snowy hills and valleys
 │   ├── ConsistLights.ts     # Headlight spot + visible beam, fades in with darkness
 │   ├── trackBed.ts          # Gravel texture + sloped ballast geometry (shared)
 │   ├── Weather.ts           # Rain streaks / snow + per-route climate "director"
@@ -117,6 +130,7 @@ src/
 │   ├── UiSounds.ts          # The UI sound family (hover, click, tab, purchase, star, rank-up, error) + the block chime
 │   ├── uiSound.ts           # uiSound('click') from anywhere: forwards to the AudioManager (silent until it exists)
 │   ├── EndingTheme.ts       # ~14 s closing cue for the credits (all notes scheduled once)
+│   ├── OpeningTheme.ts      # The opening film's score (96 bpm) + the freight that thunders past
 │   └── mixMath.ts           # Pure, tested helpers: chime pitch, compressor make-up trim, tunnel impulse
 ├── ui/
 │   ├── TrackMap.ts           # Top-of-screen track progress strip
@@ -140,7 +154,8 @@ src/
 │   ├── eventTone.ts         # How urgent the event pill looks (red / amber / blue)
 │   ├── InspectionReport.ts  # Pre/post job reports with RQI
 │   ├── JobSelect.ts         # Job menu: Money / Stars / Career, contracts, Quick Shift, Grand Contract, shop
-│   ├── TitleMenu.ts         # Title extras: version, What's new, Settings, Credits, Fullscreen
+│   ├── TitleMenu.ts         # Title extras: version, What's new, Settings, Opening, Credits, Fullscreen
+│   ├── OpeningTitles.ts     # What lies over the opening film: words, black bars, logo, SKIP
 │   ├── Credits.ts           # Credits roll (the ending, with Marge's sign-off; also from the title)
 │   ├── ScreenFade.ts        # Fade curtain + loading bar between menu and job
 │   ├── Fullscreen.ts        # Fullscreen toggle (works alongside F11)
@@ -258,16 +273,25 @@ The track has a 50m lead-in zone before game sections begin (`sectionOffset`). T
 
 ### Merged Meshes ("baking")
 Every separate mesh is a draw call, and another one for the shadow map. The grinder consist was built from ~4,000 small boxes, cylinders and spheres, which alone cost ~38 ms a frame. `core/bakeStatic.ts` merges all of a model's fixed parts into one mesh per material after it's built:
-- `RailGrinder`: each car is baked. The 8 drop-down grind modules of each grinding car are merged into one piece that moves as a whole.
-- `PassingTrain`: each freight car is baked.
+- `RailGrinder`, `PassingTrain`, `TrackCrews` and the moving things in `Landmarks` go one step further: see "Models with moving parts" below.
 - `Environment`: poles, signals, hills and mountains are baked; trees, bushes, rocks and grass are already instanced.
-- `Landmarks` uses its own version of the same idea, with the same shared per-vertex material for its plain colours. Its moving parts (windmill wheel, cows and their heads, gate arms, cars, lighthouse beams) each have their own pieces merged too (`bakeMovingParts`), and crossing lamps that flash together share one material per crossing — prairie landmarks went from ~120 draw calls to ~30.
+- `Landmarks` uses its own version of the same idea, with the same shared per-vertex material for its plain colours. Crossing lamps that flash together share one material per crossing.
 - `SlowOrderSigns`: all posts, yellow faces and green faces are three `InstancedMesh`es; a spinning board just rewrites its two instance matrices.
 
 Two options squeeze the grinder and freight cars further:
 - **`vertexMaterial`**: every "plain" material (a colour, metalness, roughness and fixed glow — no texture, not see-through) is merged into one shared material. Each vertex carries its old material's values instead (`createVertexPbrMaterial`), so a car painted in 15 colours is one draw call. Materials whose brightness changes while playing (headlights, beacons) are passed as `animated` and kept separate.
 - **`shadowProxy`**: everything that casts a shadow is also merged into one shadow-only mesh on `SHADOW_LAYER`. The sun's shadow camera sees that layer and the main camera doesn't, so each car's shadow costs one draw call.
 
+### Models with moving parts
+`core/movingParts.ts` draws a whole model (all nine cars of the grinder, a complete freight train) as one mesh per material, although its parts move on their own. Every corner knows which part it belongs to (`aPart`), and each frame the places of all parts (up to `MAX_PARTS`, 24) go to the graphics card in one go. The code that moves the parts doesn't notice: it still turns and lifts ordinary groups. To hide pieces and show them later (upgrades), give them `userData.optional = 'name'` and call `show('name', true)`. If a paint colour changes, call `repaint(material)`.
+
+### Only what's in view
+Grass, trees, ties, rails and ground each used to be one mesh for the whole route, so all 2 km were sent to the graphics card every frame. `core/inView.ts` sorts the copies into squares of the map (`fitCopies`) and the triangles along the track (`fitStrip`), and before each frame picks out the ones the camera or the sun's shadow box can see. Something new with hundreds of copies? Call `fitCopies(mesh)` once they're all placed.
+
+### Loading without freezing
+Building a route is about a second of solid work. `Game.rebuildSteps` and everything under it (`WorldBuilder.buildWorld`, `Environment.build`, `RailTrack.build`...) are generators: `function*`, with a `yield` wherever they can pause. `loadJob` runs them ~30 ms per frame (`runInSlices`), so the loading bar moves and shows how far it really is. The play-test scripts run the same steps in one go (`rebuildForJob`, with `runNow`). **Adding something slow to a route? Put a `yield` before and after it.** Until the world is whole, `engine.holdPicture` keeps it off the screen.
+
+### What casts a shadow
 Parts smaller than ~35 cm, or thinner than ~6 cm (bolts, rivets, handrails), stop casting shadows while being merged; at the game's pixel resolution their shadows were under a pixel anyway.
 
 ### Batched Rails
@@ -275,11 +299,12 @@ Parts smaller than ~35 cm, or thinner than ~6 cm (bolts, rivets, handrails), sto
 
 ### Shader Warm-up
 three.js compiles a material's shader the first time it's drawn. It also recompiles everything when the number of lights changes, or when shadows are switched on or off. That used to freeze the game for ~4 seconds on the first freight train and on the G key. Now:
-- `Engine.prewarm()` compiles everything in the background after a job loads, then waits until the graphics card has really finished. The loading curtain stays up until then.
+- `Engine.prewarm()` compiles everything in the background after a job loads (`core/shaderWarmUp.ts`), then waits until the graphics card has really finished. The loading curtain stays up until then. It asks for each shader once, about 8 ms of work per frame, and includes the shaders for shadows, which Three.js's own `compile` leaves out.
+- The released game doesn't check shaders for mistakes (`checkShaderErrors`): asking makes the page wait for each one. `npm run dev` still does.
 - Compiled shaders are kept for the whole session (`Engine.keepShaders`), so a second job only compiles what's new in it.
 - Turning quality down with G during a job doesn't recompile anything: the shadows are faded to nothing and the shadow map stops updating (`Engine.setShadows`). The next job loads without them.
 - The browser needs shaders of its own to draw the HUD. `ui/warmHud.ts` draws a copy of every HUD part once, unseen, while the job menu is up (the loading curtain waits for it if a job is picked first). **New HUD part, or a new kind of glow or shadow? Add it to `PARTS` or `EXTRAS` there.**
-- It then draws the whole scene once off screen with every hidden object switched on (`Engine.warmDraw`: sparks, dust, trail, freight, rain, snow). On Windows the browser finishes preparing a shader the first time it is actually drawn, so this avoids small stalls the first time each effect appears.
+- It then draws everything in the scene once off screen, a few objects per frame, also what's hidden (`Engine.warmDraw`: sparks, dust, trail, freight, rain, snow). On Windows the browser finishes preparing a shader the first time it is actually drawn, so this avoids small stalls the first time each effect appears.
 - Anything added to the scene *during* play misses the warm-up, so effects are created up front and shown/hidden (or use instance counts) rather than created on demand.
 - The freight's headlight always exists and is turned to 0 when the train isn't passing, so the light count never changes during play.
 
@@ -327,14 +352,17 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 - **Region** (`types/rail.ts`, set per job in `JobSelect`): picks the landmarks, the climate, the background sounds and the countryside (`REGION_SCENERY` in `session/WorldBuilder.ts`: tree density and distant mountains — none on the prairie or in Chicago).
 - **Slow orders** (`GrindingController.slowOrderSpeedLimit`): 2 m/s inside one; ahead of one, the speed that can still brake (10 m/s²) down to the limit in time. SHIFT fast travel never raises it.
 - **Past the ends of the job**: `track.totalLength` is the job's own track, and everything that is scored stays inside it. `getTrackPoint(d)` also works below 0 and above `totalLength`, up to `RUN_ON` (700 m) out, so cars, cameras and trains just use it: don't clamp distances to the track any more. Full-detail rail runs 100 m on, then two simple strips. Plants, poles and fences past the ends use their own random numbers (`Environment.farRandom`), so the job's own scenery doesn't change with them.
-- **Roads and rivers** (`acrossLine.ts`): `Landmarks.roadNear` and `Structures.riverEdge` tell `Terrain.carve` where to level the ground or dig a bed. Order in `buildWorld`: landmarks → structures (a river finds a course that misses the landmarks) → environment (ground) → `Landmarks.finish` (skyline, far roads, merging).
+- **Roads and rivers** (`acrossLine.ts`): `Landmarks.roadNear` and `Structures.riverEdge` tell `Terrain.carve` where to level the ground or dig a bed. Order in `buildWorld`: landmarks → structures (a river finds a course that misses the landmarks) → `Landmarks.planCity` (streets around the river) → environment (ground, and trees that keep off the streets) → `Landmarks.finish` (city buildings, streets, far roads, merging).
+- **The city** (`cityPlan.ts`, `CityStreets.ts`): the plan is a grid square to the map, spaced so that both level crossings' roads fall on streets. It uses its own random numbers, seeded from the route, so a route always gets the same city. Streets, pavements and parked cars are flat colours in the same mesh as the far roads (`Paint`), and all buildings share the one `windows` material: the whole city adds no draw calls. The ground on that side is dead level (`flatSide` in `Terrain`).
+- **Distant hills** (`Ridgelines`): `passes(x, z)` says how far the nearest road or river is, and the three nearer ranges sink away around it (`valleyShare`). Over 0.3 snow, colours are per corner instead of per triangle (`snowCover`).
+- **The beach car park** (`carPark.ts`): `stepCrossingCar` moves the car along one number, its distance along the road; `parkPose` turns that into a place and a direction. `Ocean` digs the beach away underneath.
 - **Trains** (`PassingTrain`): `dir` is 1 or -1 and `span()` reports it. They start and finish `OUT_OF_SIGHT` metres away. `RevenueTrainDeadline` sends one timed to arrive as its countdown ends; if you cleared nothing for it, it is held and comes late.
 - **Landmarks**: static parts are merged into one mesh per material ("baked"), so a whole route of landmarks costs only a handful of draw calls. `blocks(x, z)` is passed to `Environment` so trees stay off roads and landmarks.
 - **Level crossings**: `WorldBuilder.crossingOccupancy()` reports the stretches of track the grinder and any passing freight are on, plus ~6 s of travel ahead. A crossing closes when its spot is inside one of them. Cars stop at the stop line (x = +12 / −8). Only a car already between the lines when the lights start may carry on and clear the tracks.
 - **Clearances**: nothing may stand within ~2.2 m of the main track centre, or 3.3–6.7 m on the right where the adjacent track's freight passes. Lineside poles, mileposts and signals are placed by distance along the track (`Environment.placeLineside`) so they stay clear on curves too.
 - **Freight work-zone speed** (`freightAllowedSpeed` in `PassingTrain.ts`): the freight brakes to 11 m/s (~25 mph) before the zone around the grinder, then speeds back up once past it.
 - **Rain/snow shelter** (`Weather.setShelter`): `Game` passes a chain of points along the consist each frame; drops that land within 1.7 m of one and below roof height are removed.
-- **Tests for the performance work** (`core/performance.test.ts`): merged meshes keep their place and shadow rules, the lookup table matches the spline to under 1 mm, and grinding rewrites only one segment's slice of the rail buffer.
+- **Tests for the performance work** (`core/*.test.ts`): moving parts land exactly where separate meshes had them, nothing in view is ever left out, every material gets its shader, loading in slices does the same work as in one go; and in `performance.test.ts` merged meshes keep their place and shadow rules, the lookup table matches the spline to under 1 mm, and grinding rewrites only one segment's slice of the rail buffer.
 - **Tests for the world logic**: `world/Landmarks.test.ts` covers the crossing car. `world/livingWorld.test.ts` covers time-of-day blending, the weather director, freight speed and slow-order braking. These are pure functions, so they need no browser.
 - **Grinding both ways** (`game/turning.ts`, `GrindingController`): the stones cut whichever way the train rolls. Backspace with SPACE held starts a `turn`: stones up, brake, pull away, stones down again (they never cut one spot while the train is standing). A little overshoot into the next section is forgiven: the turn comes back to `home`, the section being worked on. A pass counts when the stones leave a section *or* turn around in it, after at least 5 m of cutting (`JobSession.passMetres`). A section that passes while grinding backward lifts the stones, so finished track isn't ground again (`leaveFinished`).
 - **Hot rail** (`RailSegment.heatUp`): `GrindingController.handleGrinding` heats the segments under each grinding car; they cool in `update()` over ~3.5 s.
@@ -371,6 +399,7 @@ Add the location to `JOB_LOCATIONS` with real longitude/latitude for the US map 
 - **Block chime**: each 5 m block that reaches its target plays `blockChime(step)`; the pitch climbs the pentatonic scale along a chain of good blocks (`chimeFrequency` in `mixMath.ts`, tested), so it always fits the music.
 - **Mix**: everything goes through a gentle "glue" compressor and a limiter; `compressorTrim` undoes their built-in make-up gain so the mix doesn't get louder. In tunnels a ConvolverNode adds an echo made by `makeTunnelImpulse`.
 - **Ending theme** (`audio/EndingTheme.ts`): a ~14 s C-major closing cue for the credits; all ~120 notes are scheduled once when it starts, `stop()` fades it and cancels the rest.
+- **Opening film** (`game/openingPlan.ts`, `session/OpeningCinematic.ts`): 41.5 s, played live in the game's own world, no video file. To change it, edit the numbers in `openingPlan.ts` (each shot is a list of camera positions; times are in bars of 2.5 s so cuts land on the beat), then run `npm run opening` to get every shot as one picture (`visual/current/opening.png`). The film follows the music's clock, so they can't drift apart. Before it starts, every shot is drawn once behind the black loading screen (`rehearse()`): the graphics card does its last work on a thing the first time it's drawn, which froze the first shot for half a second. It plays the first time someone starts the game and from OPENING on the title screen, never with CONTINUE; add `?opening` to the address to see it in an automated browser.
 - **Flow ("in the groove", `session/Groove.ts`)**: after ~5 s on target, `audio.flowOn()` (Music's FLOW layer), `grindEffects.setFlow(true)` (on-target sparks ease to gold over ~1 s) and `camera.setFlow(true)` (leans in). The gold `#groove-pill` is the only text for it.
 - **Sparks** (`effects/GrindEffects.ts`, `SparkSystem.ts`): sparks come from all 64 stones (4 grinding cars × 8 stones × 2 rails). One buffer (1600 sparks) is drawn twice: streaks, and glowing heads for the bloom; its first 64 slots are the white-hot contact patches. `celebrateBlock(strength)` flares the sparks, pops a small fountain from every car and pulses the bloom pass (gentler with Reduced flashing).
 - **Glow pools** (`effects/GlowPool.ts`): the light the sparks throw on the ballast is faked with one additive, flat InstancedMesh (one pool per grinding car, one draw call, hidden when not grinding) instead of real lights, which would cost on every lit pixel.

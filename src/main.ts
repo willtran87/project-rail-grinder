@@ -10,7 +10,8 @@
  *   3. the rest of the game (Three.js and all our own code) downloads while
  *      the title is up. Nothing here imports it directly, so the title shows
  *      after ~20 KB instead of waiting for all ~340 KB
- *   4. a click on the title starts the game
+ *   4. a click on the title starts the game (the first time with the opening
+ *      film: session/OpeningCinematic.ts)
  *
  * The game is set up WHILE the title fades out (not after): the fade is an
  * opacity transition, which the browser animates on its own compositor
@@ -24,6 +25,7 @@ import { loadStats } from './game/meta';
 import { addTitleMenu } from './ui/TitleMenu';
 import { setCurtainImage } from './ui/ScreenFade';
 import { startTitleArt } from './ui/titleArt';
+import { openingSeen, wantsOpening } from './game/openingSeen';
 
 const titleScreen = document.getElementById('title-screen')!;
 const FADE_MS = 500;
@@ -38,8 +40,9 @@ const gameCode = Promise.all([import('./Game'), import('./ui/JobSelect')])
 // The moving picture behind the title
 startTitleArt(document.getElementById('title-art') as HTMLCanvasElement, titleScreen);
 
-// Title extras: version, What's new, Settings, Credits, Fullscreen
-addTitleMenu(titleScreen);
+// Title extras: version, What's new, Settings, Opening, Credits, Fullscreen
+let askedForOpening = false;
+addTitleMenu(titleScreen, () => { askedForOpening = true; titleScreen.click(); });
 
 // The code has loaded: swap the title's "loading" bar for "click to start"
 // (index.html shows the bar until this class is set: see its round-4 block)
@@ -57,7 +60,8 @@ const grabTitleArt = () => {
   const art = document.getElementById('title-art') as HTMLCanvasElement | null;
   if (!art || art.width === 0) return;
   // (PNG, not JPEG: small enough at this size, and it keeps the pixels crisp)
-  try { setCurtainImage(art.toDataURL()); } catch { /* blocked: the curtain stays plain */ }
+  // toBlob makes the file in the background; toDataURL held up the page for ~0.1 s
+  try { art.toBlob((file) => { if (file) setCurtainImage(URL.createObjectURL(file)); }); } catch { /* blocked: the curtain stays plain */ }
 };
 const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
 setTimeout(() => (idle ? idle(grabTitleArt, { timeout: 2000 }) : grabTitleArt()), 800);
@@ -101,7 +105,10 @@ titleScreen.addEventListener('click', () => {
     requestAnimationFrame(() => requestAnimationFrame(() => {
       try {
         console.log('[STAYING ON TRACK] Starting game...');
-        const game = new Game(audioContext, continueJob ?? undefined);
+        const withOpening = wantsOpening({
+          asked: askedForOpening, seen: openingSeen(), continuing: !!continueJob, robot: navigator.webdriver, address: location.search,
+        });
+        const game = new Game(audioContext, continueJob ?? undefined, withOpening);
         (window as unknown as Record<string, unknown>).game = game;
       } catch (e) {
         console.error('[STAYING ON TRACK] Failed to start:', e);

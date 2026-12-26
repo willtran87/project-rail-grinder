@@ -14,7 +14,9 @@
 import * as THREE from 'three';
 import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 import { createBallastGeometry, createBallastMaterial } from './trackBed';
-import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { createVertexPbrMaterial } from '../core/bakeStatic';
+import { MovingParts } from '../core/movingParts';
+import { fitCopies } from '../core/inView';
 
 const ADJACENT_OFFSET = 5; // meters to the side
 const GAUGE_HALF = 0.8;
@@ -106,7 +108,6 @@ export class PassingTrain {
 
   /** Pool of headlight on the ground ahead of the locomotive (brighter at night) */
   private headlightPool: THREE.Mesh;
-  private vertexMat = createVertexPbrMaterial();
 
   /** Individual car groups for articulated curve following */
   private cars: { group: THREE.Group; offset: number; halfLen: number }[] = [];
@@ -136,9 +137,6 @@ export class PassingTrain {
     };
 
     const addCar = (g: THREE.Group, offset: number, halfLen: number) => {
-      // a car's parts never move relative to each other: merge them (one draw
-      // call for all plain colours, one shadow-only mesh)
-      bakeStatic(g, { vertexMaterial: this.vertexMat, shadowProxy: true });
       this.cars.push({ group: g, offset, halfLen });
       this.group.add(g);
     };
@@ -176,6 +174,11 @@ export class PassingTrain {
       addPart(car, new THREE.BoxGeometry(0.25, 0.25, 2.2), frameMat, 0.75, 6); // coupler to the car in front
       addCar(car, -(14 + i * 12), 5);
     }
+    // The whole train in one draw call (and one more for its shadow): each car
+    // is a part that follows the curve on its own
+    new MovingParts(this.group, this.cars.map((c) => c.group), {
+      vertexMaterial: createVertexPbrMaterial(), keep: new Set([this.headlightPool]),
+    });
   }
 
   setTrack(track: RailTrack): void {
@@ -357,6 +360,20 @@ export class PassingTrain {
     return true;
   }
 
+  /** The opening film: put a train right here (m along the line), running forward at `speed` */
+  film(position: number, speed: number): void {
+    this.active = this.group.visible = this.fullSpeed = this.hornPlayed = true;
+    this.dir = 1;
+    this.position = position;
+    this.cruiseSpeed = this.speed = speed;
+  }
+
+  /** Take the train away at once (nobody may be looking) */
+  clear(): void {
+    this.active = this.group.visible = this.fullSpeed = false;
+    this.timer = 0;
+  }
+
   private startPass(grinderDist: number, dir: 1 | -1): void {
     this.active = true;
     this.group.visible = true;
@@ -477,6 +494,7 @@ export class PassingTrain {
       tieInst.setMatrixAt(i, tmpMat4.compose(tmpPos, tmpQuat, tmpScale));
     }
 
+    for (const inst of [ballastInst, shoulderInst, railInst, tieInst]) fitCopies(inst); // only draw what's in view
     this.adjacentTrack.add(ballastInst, shoulderInst, railInst, tieInst);
   }
 }

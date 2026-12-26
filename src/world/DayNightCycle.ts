@@ -318,6 +318,12 @@ export class DayNightCycle {
     }
   }
 
+  /** Any moment of the day, as phases from dawn: 2.75 = halfway from dusk to night (the opening film) */
+  setClock(phase: number): void {
+    this.clock = this.clockTarget = phase % TIME_ORDER.length;
+    this.applyClock();
+  }
+
   /**
    * Set pieces (#45): move the sky on, smoothly, to a phase ('dusk' for a
    * sunset bridge…). Only ever forward, and only if it's at most about a

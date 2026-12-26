@@ -14,6 +14,8 @@ import {
   bareCrownGeometry, pineGeometry, rockGeometry, type PlantLook,
 } from './plants';
 import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { fitCopies } from '../core/inView';
+import { part, type Steps } from '../core/slices';
 import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 import { createBallastGeometry, createBallastMaterial } from './trackBed';
 import { Terrain, valueNoise, worldGround, FORMATION_LEFT, FORMATION_RIGHT, FORMATION_SLOPE, FORMATION_TOP, type RoadNear } from './Terrain';
@@ -49,6 +51,10 @@ export interface EnvironmentOptions {
   /** Rivers and roads the ground makes way for (see TerrainOptions) */
   river?: (x: number, z: number) => number;
   road?: (x: number, z: number) => RoadNear | null;
+  /** Which side is built up and dead level (the city): -1 left, 1 right */
+  flatSide?: -1 | 1;
+  /** Metres from a spot to the nearest road or river, however far off: the distant hills leave valleys for them */
+  passes?: (x: number, z: number) => number;
   /** 0..1 snow on the trees, grass and hills (snowy routes) */
   snow?: number;
   /** How much woodland: 1 = forest (default), lower = open country */
@@ -103,16 +109,23 @@ export class Environment {
     this.group = new THREE.Group();
     this.track = track ?? null;
     this.options = options;
+  }
+
+  /** Grow everything. A long job, so in steps: see core/slices.ts */
+  *build(): Steps {
+    const options = this.options;
     this.buildCenterLookup();
     this.buildOccupancyGrid();
-    this.addTerrain();
+    yield 0.05;
+    yield* part(this.addTerrain(), 0.05, 0.45);
     this.plants = plantLook(worldGround.region, options.season ?? 'summer');
     this.addTracksideGroundCover();
     this.addInstancedTrees();
+    yield 0.55;
     this.addInstancedBushes();
     this.addInstancedRocks();
-    this.addInstancedGrass();
-    this.addTelegraphPoles();
+    yield 0.6;
+    yield* part(this.addInstancedGrass(), 0.6, 0.8);
     this.addTrackSideDetails();
     // (stars now come from the SkyDome shader, which fades them in only at night)
     if (options.season && options.season !== 'summer' && !(options.snow && options.snow > 0.3)) {
@@ -139,9 +152,15 @@ export class Environment {
     // Hundreds of one-off poles, signs, hills and mountains never move:
     // merge them into one mesh per material (instanced trees etc. are skipped)
     bakeStatic(this.group, { vertexMaterial: createVertexPbrMaterial() });
+    yield 0.85;
     // Added after the merge: they already are one draw call each
     this.addLineside();
+    yield 0.9;
     this.addDistantMountains();
+    yield 0.95;
+    // From here on only the plants, rocks and posts in view are drawn
+    // (1 m: the wind moves their tops about)
+    this.group.traverse((o) => { if ((o as THREE.InstancedMesh).isInstancedMesh) fitCopies(o as THREE.InstancedMesh, 20, 1); });
   }
 
   /**
@@ -320,11 +339,12 @@ export class Environment {
     return QUALITY_PRESETS[loadQuality()].sceneryDetail;
   }
 
-  private addTerrain(): void {
+  private *addTerrain(): Steps {
     const zStart = this.jobZStart;
     const right = this.track ? this.track.getTrackPoint(1).right.x : 1;
     this.terrain = new Terrain((z) => this.trackCenterX(z), zStart, this.zEnd - 20, right, worldGround.region, {
       clearSide: this.options.clearSide,
+      flatSide: this.options.flatSide,
       blocked: this.options.blocked,
       snow: this.options.snow,
       mountains: this.options.mountains,
@@ -332,8 +352,9 @@ export class Environment {
       road: this.options.road,
       detail: this.detail,
     });
+    yield* part(this.terrain.shapeLand(), 0, 0.8);
     // Swap it into the game's ground mesh (keeps its texture, tint and cloud shadows)
-    this.terrain.install();
+    yield* part(this.terrain.install(), 0.8, 1);
   }
 
   // ---- TRACKSIDE (uses actual spline) ----
@@ -584,7 +605,7 @@ export class Environment {
    * Tufts further out are drawn wider: thinner than a game pixel, they would
    * flicker as you drive past.
    */
-  private addInstancedGrass(): void {
+  private *addInstancedGrass(): Steps {
     if (!this.track) return;
     const look = this.plants;
     const snow = this.snowy;
@@ -616,7 +637,10 @@ export class Environment {
         flowers.push(this.place(x + 0.1, y, z + 0.1, random() * Math.PI * 2, s, 0.7 + h));
       }
     };
-    for (let i = 0; i < n; i++) tuft(this.rand(-15, this.zEnd + 5), Math.random);
+    for (let i = 0; i < n; i++) {
+      tuft(this.rand(-15, this.zEnd + 5), Math.random);
+      if (i % 4000 === 3999) yield 0.7 * (i / n);
+    }
     const jobTufts = tufts.length, jobFlowers = flowers.length;
     // The first stretch past each end too, thinning out as it goes
     const r = this.farRandom;
@@ -648,10 +672,6 @@ export class Environment {
     return true;
   }
 
-  // ---- TELEGRAPH POLES ----
-  // (Built by addLineside() after the static merge: they are instanced.)
-  private addTelegraphPoles(): void {}
-
   /** Telegraph poles with sagging wires, and fences: see world/Lineside.ts (3 draw calls) */
   private addLineside(): void {
     if (!this.track) return;
@@ -672,7 +692,7 @@ export class Environment {
     const len = this.track ? this.track.totalLength : 350;
 
     /** Add a part to a group with its middle `y` metres up. (`add` returns the group, not the part: position the part itself) */
-    const part = (g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, y: number) => {
+    const piece = (g: THREE.Group, geo: THREE.BufferGeometry, mat: THREE.Material, y: number) => {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.y = y;
       g.add(mesh);
@@ -682,8 +702,8 @@ export class Environment {
     for (let d = -300; d < len + 300; d += 50) {
       if (d === 0) continue; // (the first signal stands there)
       const g = new THREE.Group();
-      part(g, new THREE.BoxGeometry(0.05, 1, 0.05), metalMat, 0.5);
-      part(g, new THREE.BoxGeometry(0.25, 0.18, 0.03), signMat, 0.9); // (its face along the track, to be read from a train)
+      piece(g, new THREE.BoxGeometry(0.05, 1, 0.05), metalMat, 0.5);
+      piece(g, new THREE.BoxGeometry(0.25, 0.18, 0.03), signMat, 0.9); // (its face along the track, to be read from a train)
       this.placeLineside(g, d, 7.4);
     }
 
@@ -691,8 +711,8 @@ export class Environment {
     // the lamps change as trains pass, so world/Signals.ts draws them
     for (const want of [8, Math.round(len * 0.45) + 12]) {
       const g = new THREE.Group();
-      part(g, new THREE.CylinderGeometry(0.06, 0.08, 5.6, 6), metalMat, 2.8);
-      part(g, new THREE.BoxGeometry(0.45, 1.1, 0.18), metalMat, 5.2);
+      piece(g, new THREE.CylinderGeometry(0.06, 0.08, 5.6, 6), metalMat, 2.8);
+      piece(g, new THREE.BoxGeometry(0.45, 1.1, 0.18), metalMat, 5.2);
       // Something in the way (a crossing, a bridge)? Stand it a bit further along
       let d = want;
       while (d < want + 120 && !this.placeLineside(g, d, 7.6)) d += 10;
@@ -727,6 +747,7 @@ export class Environment {
       clearSide: this.options.clearSide?.side,
       snow: this.options.snow ?? 0,
       seed: this.terrain.seed,
+      passes: this.options.passes,
     });
     if (ridges) this.group.add(ridges);
   }

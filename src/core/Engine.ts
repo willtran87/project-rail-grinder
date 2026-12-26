@@ -9,8 +9,9 @@
 
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { SHADOW_LAYER } from './bakeStatic';
-import { separateShadowMaterials } from './shadowDepth';
+import { castShadowLayer, separateShadowMaterials } from './shadowDepth';
+import { ViewFitter } from './inView';
+import { drawOnce, warmUpShaders } from './shaderWarmUp';
 import { FramePacer } from './framePacing';
 import { VIEW_DISTANCE } from './viewDistance';
 
@@ -357,6 +358,14 @@ export class Engine {
       canvas,
       antialias: false,
     });
+    // Asking every shader "did you compile without errors?" makes the browser
+    // wait for the graphics card, once per shader: 0.4 s of every job's loading.
+    // While developing we want to know; in the finished game they always do.
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
+    // Three.js asks this the first time it needs it (and then remembers): in the
+    // middle of loading a job, when the answer has to wait for everything the
+    // graphics card is doing. Ask now, while it has nothing to do.
+    this.renderer.capabilities.getMaxAnisotropy();
     this.renderer.setPixelRatio(1); // fixed at 1 for pixel art
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -462,9 +471,10 @@ export class Engine {
     // Small on purpose: at -0.002 (40 cm) everyone seemed to float above the ground
     this.directionalLight.shadow.bias = -0.0006;
     this.directionalLight.shadow.normalBias = 0.06;
-    // The shadow map also draws the shadow-only proxy meshes (see bakeStatic)
-    this.directionalLight.shadow.camera.layers.enable(SHADOW_LAYER);
+    // The shadow map also draws the shadow-only meshes (see bakeStatic and movingParts)
+    castShadowLayer(this.renderer.shadowMap as unknown as Parameters<typeof castShadowLayer>[0]);
     this.scene.add(this.directionalLight);
+    this.viewFitter = new ViewFitter(this.scene, this.directionalLight);
 
     // Handle window resize
     this.resizeHandler = this.onResize.bind(this);
@@ -501,6 +511,22 @@ export class Engine {
   /** Draw the next frame even if held (the canvas was cleared by a resize) */
   private forceFrame = true;
 
+  /**
+   * On while a job's world is being built a bit per frame
+   * (Game.loadBehindCurtain): keep the last picture, never draw half a world.
+   */
+  holdPicture(on: boolean): void {
+    this.unfinished = on;
+    if (!on) return;
+    // A warm-up that's still busy with the old world can stop
+    this.warmUpRun++;
+    this.compiling = false;
+  }
+  private unfinished = false;
+
+  /** Leaves out the scenery that isn't in the picture (see inView.ts) */
+  private readonly viewFitter: ViewFitter;
+
   /** True while shaders are being compiled in the background (see prewarm) */
   private compiling = false;
 
@@ -518,26 +544,23 @@ export class Engine {
    */
   prewarm(drawHidden = true): void {
     this.compiling = true;
-    // Instanced shadow casters get their own shadow material first (see
-    // shadowDepth.ts): stops Three.js re-checking shaders every frame
+    // Shadow casters get their own shadow material first (see shadowDepth.ts):
+    // stops Three.js re-checking shaders every frame
     separateShadowMaterials(this.scene);
-    // Compile for the low-res target the scene is really drawn into: shaders
-    // for the screen (tone mapped, sRGB) are different programs
-    const previous = this.renderer.getRenderTarget();
-    this.renderer.setRenderTarget(this.renderTarget);
-    const done = this.renderer.compileAsync(this.scene, this.camera);
-    this.renderer.setRenderTarget(previous);
+    this.viewFitter.find();
     // Only the newest warm-up may end the wait (a second one can start first)
     const run = ++this.warmUpRun;
-    done
-      .catch(() => { /* fall back to compiling on first draw */ })
-      .then(() => {
-        if (run !== this.warmUpRun) return;
-        if (drawHidden) this.warmDraw();
-        this.keepShaders();
-        return this.gpuFinished();
-      })
-      .finally(() => { if (run === this.warmUpRun) this.compiling = false; });
+    const wanted = () => run === this.warmUpRun;
+    void (async () => {
+      try {
+        await warmUpShaders(this.renderer, this.scene, this.camera, this.renderTarget, wanted, this.fullScreenDraws());
+        if (wanted() && drawHidden) await this.warmDraw(wanted);
+      } catch { /* fall back to compiling on first draw */ }
+      if (!wanted()) return;
+      this.keepShaders();
+      await this.gpuFinished();
+      if (wanted()) this.compiling = false;
+    })();
   }
   private warmUpRun = 0;
 
@@ -559,6 +582,19 @@ export class Engine {
     }
   }
   private readonly keptShaders = new WeakSet<object>();
+
+  /** What's drawn over the whole picture each frame: the steps of the glow, then the output to the screen */
+  private fullScreenDraws(): { object: THREE.Object3D; target: THREE.WebGLRenderTarget | null }[] {
+    const b = this.bloom as unknown as {
+      _fsQuad: { _mesh: THREE.Mesh }; materialHighPassFilter: THREE.Material; separableBlurMaterials: THREE.Material[];
+      compositeMaterial: THREE.Material; blendMaterial: THREE.Material;
+    };
+    const glow = [b.materialHighPassFilter, ...b.separableBlurMaterials.slice(0, BLOOM_LEVELS), b.compositeMaterial, b.blendMaterial];
+    return [
+      ...this.pixelQuadScene.children.map((object) => ({ object, target: null })),
+      ...glow.map((m) => ({ object: Object.create(b._fsQuad._mesh, { material: { value: m } }) as THREE.Mesh, target: this.renderTarget })),
+    ];
+  }
 
   /**
    * Wait until the graphics card has really finished everything sent so far.
@@ -603,28 +639,20 @@ export class Engine {
    * (100+ ms on a slower machine). Drawing everything once here does all those
    * uploads behind the loading screen instead.
    */
-  private warmDraw(): void {
-    const shown: THREE.Object3D[] = [];
-    const counts: [THREE.InstancedMesh, number][] = [];
-    const culled: THREE.Object3D[] = [];
-    this.scene.traverse((o) => {
-      if (!o.visible) { o.visible = true; shown.push(o); }
-      if (o.frustumCulled) { o.frustumCulled = false; culled.push(o); }
-      const inst = o as THREE.InstancedMesh;
-      if (inst.isInstancedMesh && inst.count === 0) { counts.push([inst, 0]); inst.count = 1; }
-    });
-    const shadowWasAuto = this.renderer.shadowMap.autoUpdate;
-    this.renderer.shadowMap.needsUpdate = true;
-    this.renderer.setRenderTarget(this.renderTarget);
-    this.renderer.clear();
-    this.renderer.render(this.scene, this.camera);
+  private async warmDraw(wanted: () => boolean): Promise<void> {
+    await drawOnce(this.scene, () => {
+      this.viewFitter.enabled = false; // (really everything, also what's out of view)
+      this.renderer.shadowMap.needsUpdate = true;
+      this.renderer.setRenderTarget(this.renderTarget);
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+      this.viewFitter.enabled = true;
+    }, wanted);
+    if (!wanted()) return;
     // (bloom too, even if this preset has it off: G can switch it on mid-job)
     this.bloom.render(this.renderer, null as unknown as THREE.WebGLRenderTarget, this.renderTarget, 0, false);
     this.renderer.setRenderTarget(null);
-    this.renderer.shadowMap.autoUpdate = shadowWasAuto;
-    for (const o of shown) o.visible = false;
-    for (const o of culled) o.frustumCulled = true;
-    for (const [inst, n] of counts) inst.count = n;
     this.forceFrame = true; // draw the real scene on the next frame
   }
 
@@ -695,14 +723,10 @@ export class Engine {
     // Nothing can change (menus, pause): keep the last frame, draw nothing
     if (this.renderHold() && !this.forceFrame && !this.pendingCapture) return;
 
-    // Shaders still compiling in the background: keep showing the last frame
-    // (a forced frame waits until they're ready, then draws the real scene)
-    if (this.compiling) {
-      this.renderer.setRenderTarget(null);
-      this.renderer.clear();
-      this.renderer.render(this.pixelQuadScene, this.pixelQuadCamera);
-      return;
-    }
+    // World half built, or shaders still compiling: draw nothing. The browser
+    // keeps the last frame on screen by itself. (A forced frame waits until
+    // they're ready, then draws the real scene)
+    if (this.compiling || this.unfinished) return;
     this.forceFrame = false;
 
     // Step 1: Render the scene to the low-res render target

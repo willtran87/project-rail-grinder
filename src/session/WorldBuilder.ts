@@ -34,6 +34,7 @@ import { Signals } from '../world/Signals';
 import { WorkLimits } from '../world/WorkLimits';
 import type { JobDefinition } from '../ui/JobSelect';
 import { disposeObject3D } from '../core/dispose';
+import { part, type Steps } from '../core/slices';
 import type { Region } from '../types/rail';
 import { getSettings } from '../core/settings';
 import type { TrackCrews } from '../world/TrackCrews';
@@ -158,8 +159,9 @@ export class WorldBuilder {
   /**
    * Build the per-job world: track (with defects and slow orders), scenery,
    * passing train, and fresh scoring state. Disposes the previous job's world first.
+   * A long job (about a second), so in steps: see core/slices.ts.
    */
-  buildWorld(job: JobDefinition): void {
+  *buildWorld(job: JobDefinition): Steps {
     const g = this.game;
     const scene = g.engine.scene;
     const session = g.session;
@@ -211,7 +213,10 @@ export class WorldBuilder {
     }
 
     // Build new track from job definition (50m lead-in before section 1)
-    this.track = new RailTrack(job.trackPoints, undefined, job.sections, 50);
+    yield 0;
+    const track = new RailTrack(job.trackPoints, undefined, job.sections, 50, true);
+    yield* part(track.build(), 0, 0.15);
+    this.track = track;
     scene.add(this.track.group);
 
     // Reset scoring + grinder state
@@ -243,11 +248,13 @@ export class WorldBuilder {
     const groundMap = g.weather.snowCover > 0.5 || job.region === 'desert' ? this.snowGroundTexture : this.grassGroundTexture;
     if (groundMat.map !== groundMap) { groundMat.map = groundMap; groundMat.needsUpdate = true; }
 
+    yield 0.2;
     // Landmarks + level crossings first, so the scenery can keep clear of them
     const landmarks = new Landmarks(this.track, job.region);
     this.landmarks = landmarks;
     scene.add(landmarks.group);
 
+    yield 0.25;
     // Bridges and tunnels, clear of crossings and landmarks
     if (this.structures) {
       scene.remove(this.structures.group);
@@ -257,9 +264,13 @@ export class WorldBuilder {
       const tp = this.track.getTrackPoint(d);
       const x = tp.position.x, z = tp.position.z, rx = tp.right.x, rz = tp.right.z;
       return landmarks.blocks(x, z) || landmarks.blocks(x + rx * 5, z + rz * 5) || landmarks.blocks(x - rx * 8, z - rz * 8);
-    }, (river) => landmarks.inTheWayOf(river.line, river.half, job.scenery === 'coast' ? -12 : -Infinity));
+    }, (river) => landmarks.inTheWayOf(river.line, river.half, job.scenery === 'coast' ? -12 : -Infinity),
+    g.weather.snowCover);
     scene.add(this.structures.group);
     const structures = this.structures;
+    yield 0.35;
+    // The rivers are settled: now the city's streets can be laid out around them
+    landmarks.planCity((x, z) => structures.riverEdge(x, z));
     // The chase and side cameras keep out of cutting banks and tunnel hills (CameraController.keepClear)
     g.camera.solidHeightAt = (x, z) => Math.max(groundHeightAt(x, z), structures.solidHeightAt(x, z));
     // Track hardware around the consist, and the people who come to watch
@@ -304,7 +315,7 @@ export class WorldBuilder {
     // New environment (coastal routes keep the west side clear for the sea)
     const coast = job.scenery === 'coast';
     // Season: built-in contracts follow the calendar, random routes roll their own
-    this.season = job.id.startsWith('random-')
+    this.season = job.season ? job.season : job.id.startsWith('random-')
       ? (['spring', 'summer', 'autumn', 'winter'] as Season[])[(job.seed ?? 0) % 4]
       : seasonForMonth(new Date().getMonth());
     const look = SEASON_LOOK[this.season];
@@ -317,15 +328,18 @@ export class WorldBuilder {
     this.environment = new Environment(this.track, {
       season: this.season,
       clearSide: coast ? { side: -1, beyond: 7 } : undefined,
+      flatSide: job.region === 'city' ? 1 : undefined,
       blocked: (x, z) => landmarks.blocks(x, z) || structures.blocks(x, z) || platformBlocks(x, z),
-      river: (x, z) => structures.riverEdge(x, z),
+      river: (x, z) => structures.riverEdge(x, z, 45), // (Terrain.carve looks no further than that)
       road: (x, z) => landmarks.roadNear(x, z),
+      passes: (x, z) => Math.min(landmarks.roadEdge(x, z), structures.riverEdge(x, z)),
       snow: g.weather.snowCover,
       ...REGION_SCENERY[job.region],
     });
+    yield* part(this.environment.build(), 0.4, 0.7);
     scene.add(this.environment.group);
     // Now there's ground to lay them on: the roads, out to the horizon (and the city's skyline)
-    landmarks.finish(groundHeightAt, (x, z) => structures.riverEdge(x, z));
+    yield* part(landmarks.finish(groundHeightAt, (x, z) => structures.riverEdge(x, z)), 0.7, 0.85);
     // Signal lamps, and the boards at the two ends of the job
     if (this.signals) { scene.remove(this.signals.mesh); disposeObject3D(this.signals.mesh); }
     this.signals = new Signals([...landmarks.signalHeads, ...this.environment.signalHeads]);
@@ -334,15 +348,17 @@ export class WorldBuilder {
     this.workLimits = new WorkLimits(this.track);
     scene.add(this.workLimits.group);
     if (coast) {
-      this.ocean = new Ocean(this.track, -1);
+      this.ocean = new Ocean(this.track, -1, landmarks.carParkAt);
       scene.add(this.ocean.group);
     }
 
+    yield 0.9;
     // New passing train
     this.passingTrain = new PassingTrain();
     this.passingTrain.setTrack(this.track);
     scene.add(this.passingTrain.group);
     scene.add(this.passingTrain.adjacentTrack);
+    yield 0.95;
     g.events.buildJobEvents(job);
     // (instanced shadow casters get their own shadow material in Engine.prewarm: see core/shadowDepth.ts)
 

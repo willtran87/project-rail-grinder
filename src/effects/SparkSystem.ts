@@ -349,9 +349,9 @@ export class SparkSystem {
       this.positions[v + 5] = spark.position.z - spark.velocity.z * TRAIL_SECONDS;
     }
 
-    this.geometry.attributes.position.needsUpdate = true;
-    this.geometry.attributes.color.needsUpdate = true;
+    this.send();
     this.idle = this.aliveCount === 0 && this.contactCount === 0; // this upload shows them all gone
+    if (this.idle) { this.rebuildFreeList(); this.used = CONTACT_SLOTS; }
 
     // Spark light follows the middle emit point
     if (this.emitting && this.emitPoints.length > 0) {
@@ -383,10 +383,28 @@ export class SparkSystem {
     }
   }
 
+  /**
+   * Send the sparks to the graphics card and have it draw them: only the front
+   * part of the buffers that has been in use since the last quiet moment.
+   * (Usually a third of it or less, and this happens every frame of grinding.)
+   */
+  private send(): void {
+    for (const name of ['position', 'color']) {
+      const a = this.geometry.attributes[name] as THREE.BufferAttribute;
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, this.used * 6);
+      a.needsUpdate = true;
+    }
+    this.geometry.setDrawRange(0, this.used * 2);
+  }
+  /** Slots from here on haven't been used since the last quiet moment */
+  private used = CONTACT_SLOTS;
+
   /** A dead spark to reuse (the caller makes it alive), or null if all are flying */
   private freeSpark(): Spark | null {
     const i = this.freeIdx.pop();
     if (i === undefined) return null;
+    this.used = Math.max(this.used, i + 1);
     this.aliveCount++;
     return this.sparks[i];
   }

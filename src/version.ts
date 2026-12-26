@@ -16,6 +16,7 @@ export const WHATS_NEW: Array<{ version: string; lines: string[] }> = [
   {
     version: '0.4.0',
     lines: [
+      'An opening film the first time you start the game. Watch it again with OPENING on the title screen.',
       'An ending: reach Chief Engineer to unlock the Grand Contract, three shifts from Kansas to the Pacific.',
       'Quick Shift: a 3–4 minute job with light damage and no surprises (More Work tab).',
       'Every contract has three optional goals worth a small bonus.',

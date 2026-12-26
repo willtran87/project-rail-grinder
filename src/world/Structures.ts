@@ -239,7 +239,9 @@ export class Structures {
   private tunnelLines: TunnelLine[] = [];
 
   constructor(private track: RailTrack, private region: Region, seed: number, blocked: (d: number) => boolean,
-              inTheWay: (river: River) => boolean = () => false) {
+              inTheWay: (river: River) => boolean = () => false,
+              /** 0..1: snow lying on the route (the hill over a tunnel, river banks) */
+              private readonly snow = 0) {
     const start = track.sectionOffset;
     const end = start + track.sectionCount * 20;
     this.list = planStructures(region, start, end, seed, blocked, (from, to) => !this.findCourse(from, to, inTheWay));
@@ -385,7 +387,7 @@ export class Structures {
       const r = (st.to - st.from) / 2 + 30;
       if (dx * dx + dz * dz < r * r) return true;
     }
-    return this.riverEdge(x, z) < 3;
+    return this.riverEdge(x, z, 3) < 3;
   }
 
   /** Is this track distance inside a tunnel (0..1, 1 = well inside)? */
@@ -512,15 +514,25 @@ export class Structures {
     return geo;
   }
 
-  /** Metres from (x, z) to the nearest river's edge (negative = in the water, Infinity = no river) */
-  riverEdge(x: number, z: number): number {
+  /**
+   * Metres from (x, z) to the nearest river's edge (negative = in the water, Infinity = no river)
+   * @param within - only looking for rivers this close? Then the ones further off are skipped (faster)
+   */
+  riverEdge(x: number, z: number, within = Infinity): number {
     let best = Infinity;
     for (const r of this.rivers) {
+      if (r.line.farFrom(z, within + r.half)) continue;
       const out = r.line.outAt(x);
       if (out < r.from || out > r.to) continue;
       best = Math.min(best, r.line.distanceTo(x, z) - r.half);
     }
     return best;
+  }
+
+  /** A colour with snow on it: `amount` = how white it gets where the route is snowy */
+  private frost(hex: number, amount: number): number {
+    if (this.snow <= 0.3) return hex;
+    return new THREE.Color(hex).lerp(new THREE.Color(0xe4eaf2), amount).getHex();
   }
 
   private buildBridge(g: THREE.Group, st: Structure): void {
@@ -543,7 +555,7 @@ export class Structures {
     this.water.push(water);
     for (const side of [-1, 1]) {
       const edge = side * (half + 1.2);
-      const bank = new THREE.Mesh(this.riverStrip(river, edge - 1.5, edge + 1.5), new THREE.MeshLambertMaterial({ color: 0x5a4a34 }));
+      const bank = new THREE.Mesh(this.riverStrip(river, edge - 1.5, edge + 1.5), new THREE.MeshLambertMaterial({ color: this.frost(0x5a4a34, 0.62) }));
       bank.position.y = -0.57;
       this.group.add(bank);
     }
@@ -876,7 +888,7 @@ export class Structures {
       if (o <= 0 && e < HEAD_HALF + 1 && Math.min(d - s.from, s.to - d) < 2) continue; // not on the coping
       const p = at(d, a, h - size * 0.5); // half buried
       add(rockGeometry(size, rand).rotateY(rand() * Math.PI * 2).translate(p.x, p.y, p.z),
-        shade(P.rock, 0.7 + rand() * 0.25), 0.05);
+        this.frost(shade(P.rock, 0.7 + rand() * 0.25), 0.35), 0.05);
       rocks++;
     }
 
@@ -908,7 +920,7 @@ export class Structures {
           const rr = tall * (0.22 + rand() * 0.1);
           const geo = rockGeometry(rr, rand).translate(
             p.x + (rand() - 0.5) * tall * 0.3, p.y + tall * (0.55 + c * 0.17), p.z + (rand() - 0.5) * tall * 0.3);
-          add(geo, shade(P.leaf, 0.85 + rand() * 0.3));
+          add(geo, this.frost(shade(P.leaf, 0.85 + rand() * 0.3), 0.7));
         }
       } else {
         // a fir: three stacked cones, each narrower than the one below
@@ -917,7 +929,7 @@ export class Structures {
           const rr = tall * (0.3 - c * 0.07);
           const hh = tall * 0.42;
           add(new THREE.ConeGeometry(rr, hh, 7).rotateY(rand()).translate(p.x, p.y + tall * (0.32 + c * 0.22) + hh / 2, p.z),
-            shade(col, 1 + c * 0.06));
+            this.frost(shade(col, 1 + c * 0.06), 0.5 + c * 0.14));
         }
       }
     }

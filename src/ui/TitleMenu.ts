@@ -1,7 +1,7 @@
 /**
  * TitleMenu - The extras on the title screen.
  *
- *   top-right:   FULLSCREEN · SETTINGS · CREDITS
+ *   top-right:   FULLSCREEN · SETTINGS · OPENING · CREDITS
  *   bottom-left: the version number and a "What's new" note
  *
  * The title screen itself (art, logo, CONTINUE) is in index.html; main.ts
@@ -50,8 +50,9 @@ function toggleWhatsNew(panel: HTMLElement): void {
 /**
  * Add the corner buttons, version and "What's new" to the title screen.
  * @param title - the #title-screen element
+ * @param onOpening - OPENING: start the game with the opening film
  */
-export function addTitleMenu(title: HTMLElement): void {
+export function addTitleMenu(title: HTMLElement, onOpening: () => void): void {
   // Clicks on these must not start the game (the title listens for clicks)
   const stop = (el: HTMLElement) => { el.addEventListener('click', (e) => e.stopPropagation()); return el; };
 
@@ -71,6 +72,7 @@ export function addTitleMenu(title: HTMLElement): void {
     return b;
   };
   add('⚙ SETTINGS', openSettings).id = 'title-settings';
+  add('▶ OPENING', onOpening).id = 'title-opening';
   add('CREDITS', () => { void openCredits(); }).id = 'title-credits';
   title.appendChild(corner);
 

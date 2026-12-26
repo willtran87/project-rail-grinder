@@ -18,7 +18,7 @@ const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 
  * The title starts fetching the rest straight away via dynamic `import()`
  * (see src/main.ts), so they are normally there before anyone clicks.
  */
-const TITLE_FILES = /\/src\/(main|version|core\/(startup|migrate|storage|keymap|settings|audioSettings)|game\/meta|ui\/(TitleMenu|ScreenFade|titleArt|SettingsModal|WhatsNew|CreditsModal))\.ts$/;
+const TITLE_FILES = /\/src\/(main|version|core\/(startup|migrate|storage|keymap|settings|audioSettings)|game\/(meta|openingSeen)|ui\/(TitleMenu|ScreenFade|titleArt|SettingsModal|WhatsNew|CreditsModal))\.ts$/;
 
 export default defineConfig({
   base: '/project-rail-grinder/',
@@ -54,7 +54,7 @@ export default defineConfig({
                 const norm = id.replace(/\\/g, '/');
                 return (
                   /\/src\/(world|effects|rail)\//.test(norm) ||
-                  /\/src\/core\/(Engine|framePacing|bakeStatic|dispose|shadowDepth)\.ts$/.test(norm)
+                  /\/src\/core\/(Engine|framePacing|bakeStatic|movingParts|inView|slices|shaderWarmUp|weld|dispose|shadowDepth|viewDistance)\.ts$/.test(norm)
                 );
               },
               priority: 15,

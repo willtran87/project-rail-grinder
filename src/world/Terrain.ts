@@ -38,6 +38,8 @@
 
 import * as THREE from 'three';
 import type { Region } from '../types/rail';
+import { fitStrip } from '../core/inView';
+import type { Steps } from '../core/slices';
 
 /** The old flat ground height: the track bed and lineside objects stand on it */
 export const GROUND_LEVEL = -0.6;
@@ -138,6 +140,8 @@ export interface RoadNear {
 export interface TerrainOptions {
   /** Which side stays flat for the sea: -1 left, 1 right; beyond = metres from the centre */
   clearSide?: { side: -1 | 1; beyond: number };
+  /** Which side is built up and dead level (the city): -1 left, 1 right */
+  flatSide?: -1 | 1;
   /** Places that must stay at GROUND_LEVEL (landmarks, roads, bridges, platforms) */
   blocked?: (x: number, z: number) => boolean;
   /** Metres from a spot to the nearest river's edge (negative = in the water): the ground dips to hold it */
@@ -182,6 +186,8 @@ export class Terrain {
   /** Track centre x at each row's z, plus the row z values */
   private readonly rowZ: Float32Array;
   private readonly rowCx: Float32Array;
+  /** The rows' z values again, unrounded (rowZ has them in the graphics card's precision) */
+  private readonly zs: number[];
   /** sqrt(1 + slope²) per row: converts "metres across the track" into x offsets */
   private readonly rowStretch: Float32Array;
   /** Height of every grid vertex (row-major) */
@@ -203,6 +209,7 @@ export class Terrain {
   constructor(centre: (z: number) => number, zStart: number, zEnd: number, rightSign: number,
               region: Region | null, opts: TerrainOptions = {}) {
     this.opts = opts;
+    this.centre = centre;
     this.rightSign = rightSign >= 0 ? 1 : -1;
     const m = opts.mountains ?? 1;
     this.look = region ? LOOKS[region]
@@ -220,6 +227,7 @@ export class Terrain {
     for (let z = zEnd + 20; z <= zEnd + 320; z += 10) zs.push(z);
     for (const far of FAR_ROWS) zs.push(zEnd + far);
     const rows = zs.length;
+    this.zs = zs;
     this.rowZ = new Float32Array(zs);
     this.rowCx = new Float32Array(rows);
     this.rowStretch = new Float32Array(rows);
@@ -231,14 +239,19 @@ export class Terrain {
       this.rowStretch[j] = Math.sqrt(1 + slope * slope);
     }
 
-    // ---- heights ----
-    const cols = this.cols;
-    this.heights = new Float32Array(rows * cols);
-    this.road = new Float32Array(rows * cols);
+    this.heights = new Float32Array(rows * this.cols);
+    this.road = new Float32Array(rows * this.cols);
+  }
+  private readonly centre: (z: number) => number;
+
+  /** Work out the height of every point of the grid (the slow part, so in steps: see core/slices.ts) */
+  *shapeLand(): Steps {
+    const cols = this.cols, rows = this.rowZ.length, zs = this.zs, centre = this.centre;
     const blockedRaw = new Uint8Array(rows * cols);
-    const blocked = opts.blocked;
+    const blocked = this.opts.blocked;
     if (blocked) {
       for (let j = 0; j < rows; j++) {
+        if (j % 40 === 39) yield 0.4 * (j / rows);
         for (let i = 0; i < cols; i++) {
           const lat = COLUMNS[i];
           if (Math.abs(lat) > 130) continue; // nothing blocked that far out
@@ -248,6 +261,7 @@ export class Terrain {
       }
     }
     for (let j = 0; j < rows; j++) {
+      if (j % 40 === 39) yield 0.4 + 0.6 * (j / rows);
       for (let i = 0; i < cols; i++) {
         // Soft edge around blocked places: average the neighbours (±3 rows, ±2 columns)
         let w = 0;
@@ -309,7 +323,7 @@ export class Terrain {
       + valueNoise(x / (w * 0.43), z / (w * 0.43), this.seed + 1) * 0.3
       + valueNoise(x / (w * 0.18), z / (w * 0.18), this.seed + 2) * 0.1;
     const roll = L.hills * (fbm - 0.42) * smooth(14, 70, t) + L.hills * 0.7 * smooth(90, 400, t);
-    h += (bank + roll) * keep;
+    if (this.opts.flatSide !== side) h += (bank + roll) * keep;
 
     // Access road: a dirt track ~3 m wide, on long stretches of one side
     let road = 0;
@@ -427,9 +441,6 @@ export class Terrain {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('aTerr', new THREE.BufferAttribute(terr, 2));
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    geo.computeBoundingBox();
     return geo;
   }
 
@@ -437,12 +448,17 @@ export class Terrain {
    * Put this terrain into Game's ground mesh (if one is registered): swap its
    * flat geometry for ours, and set the ground shader's colours for this route.
    */
-  install(): void {
+  *install(): Steps {
     worldGround.current = this;
     const mesh = worldGround.mesh;
     if (!mesh) return;
-    const old = mesh.geometry;
-    mesh.geometry = this.buildGeometry();
+    const old = mesh.geometry, geo = this.buildGeometry();
+    yield 0.4;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+    yield 0.8;
+    mesh.geometry = geo;
     if (old !== worldGround.flatGeometry) old.dispose(); // last job's terrain
     // The new geometry is already in world coordinates: freeze the mesh's own
     // transform at "none" (Game still moves the old plane about; that no longer matters)
@@ -450,6 +466,7 @@ export class Terrain {
     mesh.matrix.identity();
     mesh.matrixWorldNeedsUpdate = true;
     mesh.updateMatrixWorld(true);
+    fitStrip(mesh); // only draw the stretch in view
     const mat = mesh.material as THREE.MeshLambertMaterial;
     const u = patchGroundMaterial(mat);
     const L = this.look;
