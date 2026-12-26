@@ -73,9 +73,12 @@ export function makeTunnelImpulse(
   sampleRate: number,
   seconds: number,
   rand: () => number = Math.random,
-): [Float32Array, Float32Array] {
+): [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] {
   const length = Math.max(1, Math.floor(sampleRate * seconds));
-  const channels: [Float32Array, Float32Array] = [new Float32Array(length), new Float32Array(length)];
+  const channels: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] = [
+    new Float32Array(length),
+    new Float32Array(length),
+  ];
   // Early reflections: [time (s), loudness] — a little different in each ear
   const slaps: Array<[number, number]> = [[0.011, 0.7], [0.023, 0.5], [0.041, 0.38], [0.067, 0.28], [0.118, 0.2]];
   channels.forEach((data, ch) => {
