@@ -32,6 +32,7 @@ import * as THREE from 'three';
 import { RUN_ON, type RailTrack } from '../rail/RailTrack';
 import type { SkyDome } from './SkyDome';
 import { grassGeometry } from './plants';
+import { PARK_FAR, PARK_HALF, RAMP_TO } from './carPark';
 
 const SHORE_OFFSET = 15;   // roughly where the water's edge is (m from track centre)
 const BEACH_START = 6.5;   // sand starts just past the track's grassy shoulder
@@ -105,6 +106,15 @@ function beachHeight(lat: number, d: number): number {
     + dune
     - 0.2 * smooth(10.5, 16, L)               // gentle slope down to the sea
     - 0.25 * smooth(16, BEACH_END, L);        // and on down under it
+}
+
+/** The sand is dug away under the car park at track distance `park`, and under its ramp */
+function beachWithCarPark(lat: number, d: number, park: number | null): number {
+  const h = beachHeight(lat, d);
+  if (park === null) return h;
+  const half = lat < RAMP_TO ? 4 : PARK_HALF - 0.5; // (the ramp is narrower than the car park)
+  const away = Math.max(Math.abs(d - park) - half, lat - PARK_FAR);
+  return Math.min(h, -0.72 + Math.max(0, away) * 0.2);
 }
 
 const vertexShader = /* glsl */ `
@@ -250,7 +260,7 @@ const BEACH_ROWS: number[] = [];
 for (let lat = BEACH_START; lat <= BEACH_END + 0.01; lat += lat < 12 ? 0.7 : 1) BEACH_ROWS.push(lat);
 
 /** The beach ribbon: rows of vertices across, every BEACH_STEP metres along */
-function buildBeach(track: RailTrack, side: number): THREE.BufferGeometry {
+function buildBeach(track: RailTrack, side: number, park: number | null): THREE.BufferGeometry {
   const positions: number[] = [];
   const lats: number[] = [];
   const indices: number[] = [];
@@ -260,7 +270,7 @@ function buildBeach(track: RailTrack, side: number): THREE.BufferGeometry {
     const { p, right } = alongTrack(track, d);
     for (let k = 0; k < rows; k++) {
       const lat = BEACH_ROWS[k];
-      positions.push(p.x + right.x * lat * side, beachHeight(lat, d), p.z + right.z * lat * side);
+      positions.push(p.x + right.x * lat * side, beachWithCarPark(lat, d, park), p.z + right.z * lat * side);
       lats.push(lat);
     }
     if (ring > 0) {
@@ -368,8 +378,11 @@ function makeBeachMaterial(): { mat: THREE.MeshLambertMaterial; uniforms: BeachU
 }
 
 /** Rocks, driftwood and grass tufts on the beach (three instanced meshes) */
-function buildBeachDebris(track: RailTrack, side: number): THREE.Object3D[] {
+function buildBeachDebris(track: RailTrack, side: number, park: number | null): THREE.Object3D[] {
   const len = track.totalLength;
+  /** On (or right beside) the car park or its ramp? */
+  const paved = (d: number, lat: number) => park !== null
+    && Math.abs(d - park) < (lat < RAMP_TO - 1 ? 4.5 : PARK_HALF + 3);
   const rocks: THREE.Matrix4[] = [];
   const logs: THREE.Matrix4[] = [];
   const tufts: THREE.Matrix4[] = [];
@@ -378,6 +391,7 @@ function buildBeachDebris(track: RailTrack, side: number): THREE.Object3D[] {
   const e = new THREE.Euler();
   const s = new THREE.Vector3();
   for (let d = 10; d < len; d += 6 + Math.random() * 14) {
+    if (paved(d, RAMP_TO)) continue;
     const tp = track.getTrackPoint(d);
     if (Math.random() < 0.55) {
       // A small cluster of rocks, mostly near the water
@@ -408,6 +422,7 @@ function buildBeachDebris(track: RailTrack, side: number): THREE.Object3D[] {
   // Marram-grass tufts along the dunes, thickest near the track
   for (let d = -40; d < len + 40; d += 0.8 + Math.random() * 1.6) {
     const lat = BEACH_START + 0.4 + Math.random() * Math.random() * 4.5;
+    if (paved(d, lat)) continue;
     const tp = track.getTrackPoint(d);
     const p = tp.position.clone().addScaledVector(tp.right, lat * side);
     p.y = beachHeight(lat, d) - 0.03;
@@ -442,15 +457,18 @@ export class Ocean {
   private uniforms: Record<string, THREE.IUniform>;
   private beachUniforms: BeachUniforms;
 
-  /** @param side which side of the track the sea is on (-1 = left / −x) */
-  constructor(track: RailTrack, side: -1 | 1 = -1) {
+  /**
+   * @param side which side of the track the sea is on (-1 = left / −x)
+   * @param park how far along the track the beach car park is (null: there isn't one)
+   */
+  constructor(track: RailTrack, side: -1 | 1 = -1, park: number | null = null) {
     // Sand beach (slopes down under the water, so the shoreline is where they meet)
     const { mat, uniforms } = makeBeachMaterial();
     this.beachUniforms = uniforms;
-    const beach = new THREE.Mesh(buildBeach(track, side), mat);
+    const beach = new THREE.Mesh(buildBeach(track, side, park), mat);
     beach.receiveShadow = true;
     this.group.add(beach);
-    for (const o of buildBeachDebris(track, side)) this.group.add(o);
+    for (const o of buildBeachDebris(track, side, park)) this.group.add(o);
 
     this.uniforms = THREE.UniformsUtils.merge([
       THREE.UniformsLib.fog,

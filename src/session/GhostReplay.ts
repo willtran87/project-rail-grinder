@@ -25,7 +25,8 @@ import type { CameraAngle } from '../core/CameraController';
 import { GAME_SECTION_LENGTH } from '../rail/RailTrack';
 import { loadGhost, loadGhostGrinding, ghostAt, GHOST_STEP } from '../game/meta';
 import type { JobDefinition } from '../ui/JobSelect';
-import { fadeOut, fadeIn, showLoading, setLoadingProgress } from '../ui/ScreenFade';
+import { fadeIn } from '../ui/ScreenFade';
+import type { Steps } from '../core/slices';
 import { clock } from '../ui/format';
 
 /** Hold SHIFT to watch this many times faster */
@@ -77,30 +78,21 @@ export class GhostReplay {
   watchFromMenu(job: JobDefinition): void {
     const g = this.game;
     if (!loadGhost(job.id)) { g.startJobSelect(); return; }
-    g.loading = true; // the game waits while the world is built
-    void fadeOut(200).then(() => {
-      showLoading(`Best run · ${job.name}`);
-      setLoadingProgress(0.1);
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        g.currentJob = job;
-        g.world.buildWorld(job);
-        g.hud.startJob(job);
-        g.moments.startJob(job);
-        g.engine.prewarm();
-        const started = performance.now();
-        const wait = () => {
-          const t = performance.now() - started;
-          setLoadingProgress(0.3 + 0.6 * Math.min(1, t / 1500));
-          if ((g.engine.isCompiling || !g.hudReady) && t < 20000) { requestAnimationFrame(wait); return; }
-          setLoadingProgress(1);
-          g.loading = false;
-          this.done = () => g.startJobSelect();
-          if (!this.begin(job.id)) this.finish();
-          void fadeIn(400);
-        };
-        requestAnimationFrame(wait);
-      }));
+    void g.loadBehindCurtain(`Best run · ${job.name}`, () => this.buildSteps(job)).then(() => {
+      g.loading = false;
+      this.done = () => g.startJobSelect();
+      if (!this.begin(job.id)) this.finish();
+      void fadeIn(400);
     });
+  }
+
+  private *buildSteps(job: JobDefinition): Steps {
+    const g = this.game;
+    g.currentJob = job;
+    yield* g.world.buildWorld(job);
+    g.hud.startJob(job);
+    g.moments.startJob(job);
+    g.engine.prewarm();
   }
 
   /** Start playing the stored ghost of this job. @returns false if there isn't one */
@@ -186,7 +178,7 @@ export class GhostReplay {
   }
 
   /** Each grinding car sits on the track between its two bogies */
-  private placeCars(pos: number): void {
+  placeCars(pos: number): void {
     const g = this.game;
     g.grinder.group.position.set(0, 0, 0);
     g.grinder.group.quaternion.identity();

@@ -45,6 +45,7 @@ import { Music } from './Music';
 import { glide, forgetGlide } from './glide';
 import { UiSounds } from './UiSounds';
 import { EndingTheme, ENDING_THEME_SECONDS } from './EndingTheme';
+import { OpeningTheme } from './OpeningTheme';
 import { compressorTrim, makeTunnelImpulse } from './mixMath';
 import { setActiveAudio, type UiSoundName, type UiSoundTarget } from './uiSound';
 import type { Region } from '../types/rail';
@@ -958,6 +959,36 @@ export class AudioManager implements UiSoundTarget {
   stopEndingTheme(): void {
     this.ending?.stop();
     this.ending = null;
+  }
+
+  // ---- The opening film (session/OpeningCinematic.ts, OpeningTheme.ts) ----
+
+  private opening: OpeningTheme | null = null;
+
+  /** Start the opening's low hum: it lasts until beginOpeningTheme() */
+  playOpeningTheme(): void {
+    if (!this.ctx || !this.musicBus || !this.sfxBus || !this.noise) return;
+    this.stopOpeningTheme();
+    this.music?.setIntensity(0);
+    this.opening = new OpeningTheme(this.ctx, this.musicBus, this.sfxBus, this.musicVolume, this.noise);
+  }
+
+  /** The film starts now: play the score */
+  beginOpeningTheme(): void { this.opening?.begin(); }
+
+  /** Seconds into the film by the sound's own clock (null: no sound to follow) */
+  get openingTime(): number | null {
+    return this.ctx?.state === 'running' ? this.opening?.time ?? null : null;
+  }
+
+  stopOpeningTheme(seconds?: number): void {
+    this.opening?.stop(seconds);
+    this.opening = null;
+  }
+
+  /** Hold every sound exactly where it is (true), or carry on (false) */
+  wait(on: boolean): void {
+    void (on ? this.ctx?.suspend() : this.ctx?.resume());
   }
 
   dispose(): void {

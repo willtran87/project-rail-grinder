@@ -42,6 +42,31 @@ describe('AcrossLine (roads and rivers)', () => {
   }
 });
 
+describe('AcrossLine on banked track', () => {
+  it('the quick "certainly further away than" check never hides a road or river that is near', () => {
+    let skipped = 0, near = 0;
+    for (const angle of [-0.9, -0.3, 0, 0.4, 1.1]) for (const wander of [0, 14, -30]) {
+      const line = new AcrossLine({ x: 10, z: 200, rightX: Math.cos(angle), rightZ: Math.sin(angle), straight: 60, wander, phase: 0.3 });
+      for (let x = -500; x <= 500; x += 9) for (let z = -400; z <= 800; z += 13) for (const metres of [3, 45]) {
+        const close = line.distanceTo(x, z) <= metres;
+        if (close) near++;
+        if (!line.farFrom(z, metres)) continue;
+        skipped++;
+        if (close) throw new Error(`skipped a line ${line.distanceTo(x, z)} m away`);
+      }
+    }
+    expect(near).toBeGreaterThan(1000);
+    expect(skipped).toBeGreaterThan(10000); // (or it wouldn't save anything)
+  });
+
+  it('60 m along the road is 60 m, however steeply the track leans', () => {
+    const lean = 0.12, angle = 0.3; // "right" points 7 degrees downhill
+    const line = new AcrossLine({ x: 0, z: 0, rightX: Math.cos(lean) * Math.cos(angle), rightZ: Math.cos(lean) * Math.sin(angle), straight: 60 });
+    const p = line.pointAt(60);
+    expect(Math.hypot(p.x, p.z)).toBeCloseTo(60, 6);
+  });
+});
+
 describe('signals', () => {
   it('are green with no train about', () => {
     expect(signalIsGreen(100, null)).toBe(true);

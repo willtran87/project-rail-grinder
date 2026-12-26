@@ -27,6 +27,7 @@ import {
 import { weekKey } from '../game/engage';
 import * as THREE from 'three';
 import type { Region } from '../types/rail';
+import type { Season } from '../world/Seasons';
 import { loadRecords, formatTime, type JobRecord } from '../game/progress';
 import { generateRoute, dailyRoute, todayKey, type GeneratedRoute } from '../game/routes';
 import { LONG_HAUL_SHIFTS, type LongHaul } from '../game/depth';
@@ -56,6 +57,7 @@ import { canFullscreen, fullscreenLabel, toggleFullscreen } from './Fullscreen';
 import { openCredits, type CreditsAudio } from './Credits';
 import { ROUTE_ACCENT } from './routeAccent';
 import { paintCard } from './sceneArt';
+import { FrameBudget } from '../core/slices';
 
 /** Contracts finished before the career extras (mastery, ladder, museum…) are shown */
 export const META_UNLOCK_JOBS = 5;
@@ -90,6 +92,8 @@ export interface JobDefinition {
   scenery?: 'coast';
   /** Kind of place: picks the landmarks, weather climate and background sounds */
   region: Region;
+  /** Always this season (default: today's; random routes roll one) */
+  season?: Season;
   /** Seed for the damage layout (default: from the job id, so it's always the same) */
   seed?: number;
   /** Contract pay at 5★ ≈ 115% of this (see career.jobPay) */
@@ -434,11 +438,16 @@ export class JobSelect {
   private art(region: Region, time: number, seed: number, w = 190, h = 62): string {
     return `<canvas class="art" width="${w}" height="${h}" data-art="${region}|${time}|${seed}"></canvas>`;
   }
-  private paintArt(): void {
-    this.overlay.querySelectorAll<HTMLCanvasElement>('canvas[data-art]').forEach((c) => {
+  private async paintArt(): Promise<void> {
+    // (a few per frame: painting all of them at once held up the menu. The
+    // second time they come out of a store and are all there at once)
+    const budget = new FrameBudget(10);
+    for (const c of Array.from(this.overlay.querySelectorAll<HTMLCanvasElement>('canvas[data-art]'))) {
       const [region, time, seed] = c.dataset.art!.split('|');
       paintCard(c, region as Region, Number(time), Number(seed));
-    });
+      await budget.rest();
+      if (!c.isConnected) return; // the menu was drawn anew, or closed
+    }
   }
 
   /** "Best ★★★☆☆ · RQI 92 · 4:31" for a completed job, or a not-yet-completed hint */
@@ -1365,7 +1374,7 @@ export class JobSelect {
 
       // Draw the US map and the pictures on the cards
       this.drawUSMap();
-      this.paintArt();
+      void this.paintArt();
   }
 
   private drawUSMap(): void {

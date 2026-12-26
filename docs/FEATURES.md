@@ -127,9 +127,12 @@ Random routes can be any of the seven kinds of country.
 - **Weather rolls in and out** to suit the route: storms on the prairie, snow showers (and snow on the ground) at Marias Pass, drizzle in Chicago, marine cloud on the coast.
 - **Hot rail**: freshly ground steel glows orange under the stones and cools behind the consist, leaving polished rail with fine grinding scratches.
 - **Lights at night**: the headlight throws a visible beam (stronger in rain and snow), and the beacons flash brighter.
-- **Landmarks**: a grain elevator, windmill and cattle in Kansas; a summit obelisk, fire lookout and log cabin at Marias Pass; the Chicago skyline (lit windows at night), warehouses and a signal gantry; a lighthouse with a sweeping beam, palms and a lifeguard tower on the coast.
+- **Landmarks**: a grain elevator, windmill and cattle in Kansas; a summit obelisk, fire lookout and log cabin at Marias Pass; downtown Chicago (lit windows at night), warehouses and a signal gantry; a lighthouse with a sweeping beam, palms and a lifeguard tower on the coast.
 - **Level crossings**: lights flash, the bell rings and the gates come down as the grinder approaches, and cars wait for you.
 - **The line goes on**: your job is one stretch of a longer railway. The rails, poles, fences, hills and sea carry on into the haze both ways, red WORK LIMIT boards mark where your stretch ends, and the consist rolls on past them once the job is signed off.
+- **A city with streets**: Chicago's towers stand on real blocks, with avenues, pavements, crosswalks, parked cars, little parks, parking lots, street lamps and bridges over the river. The roads you cross lead into its streets, and the warehouses have yards and a service road. Every route keeps its own city.
+- **Snow all the way down**: on snowy routes the hills are white to their feet, with patches of snowy woods and bare rock higher up. Everywhere, the hills open into a valley where a road or a river goes through.
+- **A car park by the sea**: the coast road ends in a car park behind a sea wall. The car drives up the ramp and parks; when it leaves, it backs out, swings round and drives off.
 - **Trains come from somewhere**: freights run in both directions, out of the haze and back into it. When the revenue train's countdown runs out, that train really passes you.
 - **Working signals**: one lamp at a time, red while a train is on the stretch ahead and green once it has gone.
 - **Roads and rivers go places**: roads run over the hills to the horizon and cars drive off along them; rivers wind away through the country instead of ending in a pond.
@@ -151,6 +154,7 @@ Random routes can be any of the seven kinds of country.
 
 ## Polish
 
+- **Opening film**: 40 seconds, the first time you start the game. A freight wears the rail at sunset, Grinder 42 comes out of the night in a storm of sparks, and by morning the line runs like new. It plays live in the game's own world with its own music. Skip it with SPACE, ENTER, ESC or the SKIP button; watch it again with **OPENING** on the title screen. It follows your settings for reduced motion, reduced flashing, screen shake and captions.
 - **Title screen**: version number, Credits/About, a short "What's new" note, a Settings button and a fullscreen toggle.
 - **Screen fades** between title, job menu, job and results, with no hard cuts. A **loading bar** shows while a job's world is built and its shaders warm up, so there's no white or black flash.
 - **Pause on focus loss**: switching tabs or windows mid-job pauses the game (menus are left alone). Resizing the window mid-job keeps the layout right; fullscreen works from the button or F11.
