@@ -70,8 +70,10 @@ import { HudController } from './session/HudController';
 import { JobResults } from './session/JobResults';
 import { Moments } from './session/Moments';
 import { GhostReplay } from './session/GhostReplay';
+import { OpeningCinematic } from './session/OpeningCinematic';
 import { pickNextTarget } from './game/planning';
 import { fadeOut, fadeIn, showLoading, setLoadingProgress } from './ui/ScreenFade';
+import { nextFrame, part, runInSlices, runNow, type Steps } from './core/slices';
 import { goalsFor, goalsNote, type Goal } from './game/goals';
 import { warmUpHud } from './ui/warmHud';
 
@@ -131,6 +133,8 @@ export class Game {
   readonly moments: Moments;
   /** "Watch best run": replays a stored ghost with the director camera (#49) */
   readonly ghostReplay: GhostReplay;
+  /** The film before the job menu, the first time (session/OpeningCinematic.ts) */
+  readonly opening: OpeningCinematic;
 
   // ---- Where we are ----
   currentJob: JobDefinition | null = null;
@@ -210,13 +214,20 @@ export class Game {
   private _zoneCache = new WeakMap<RailProfile, { version: number; zones: Array<{ centerX: number; severity: number }> }>();
 
   /** Build the grinder consist if it isn't built yet (see the constructor) */
-  private ensureGrinder(): void {
-    if (this.grinder) return;
-    this.grinder = new RailGrinder();
-    this.engine.scene.add(this.grinder.group);
+  *ensureGrinder(): Steps {
+    this.grinderSteps ??= this.buildGrinder();
+    // (picked a job while the train was half built? Then this finishes it)
+    while (!this.grinder && !this.grinderSteps.next().done) yield 0;
+  }
+  private grinderSteps: Steps | null = null;
+  private *buildGrinder(): Steps {
+    const grinder = new RailGrinder();
+    yield* grinder.build();
+    this.engine.scene.add(grinder.group);
     const l = selectedLivery();
-    this.grinder.setLivery(l.body, l.trim);
-    this.grinder.setUpgrades(loadCareer().upgrades);
+    grinder.setLivery(l.body, l.trim);
+    grinder.setUpgrades(loadCareer().upgrades);
+    this.grinder = grinder;
   }
 
   /**
@@ -278,8 +289,9 @@ export class Game {
   /**
    * @param audioContext - made on the title click (a user gesture), if available
    * @param continueJob - CONTINUE on the title screen: start this job straight away
+   * @param withOpening - show the opening film before the job menu
    */
-  constructor(audioContext?: AudioContext, continueJob?: JobDefinition) {
+  constructor(audioContext?: AudioContext, continueJob?: JobDefinition, withOpening = false) {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 
     this.engine = new Engine(canvas);
@@ -333,9 +345,11 @@ export class Game {
 
     // Rail grinder consist: built just after the job menu appears (it takes a
     // moment to merge its ~4,000 parts, and nobody sees it until a job starts).
-    // ensureGrinder() also builds it on the spot if a job is picked first.
+    // Only a few ms per frame, so the menu stays smooth. Is a job picked first?
+    // Then rebuildSteps finishes the train.
     const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback;
-    if (idle) idle(() => this.ensureGrinder()); else setTimeout(() => this.ensureGrinder(), 50);
+    const build = () => { void runInSlices(this.ensureGrinder(), undefined, 6); };
+    if (idle) idle(build); else setTimeout(build, 50);
 
     // Day/night cycle with rich color palettes
     this.dayNight = new DayNightCycle(
@@ -391,6 +405,7 @@ export class Game {
     // map planning) and the best-run replay: see src/session/Moments.ts
     this.moments = new Moments(this);
     this.ghostReplay = new GhostReplay(this);
+    this.opening = new OpeningCinematic(this);
 
     // Weather
     this.weather = new Weather();
@@ -449,35 +464,34 @@ export class Game {
     // (A returning player, who has finished a job before, doesn't get the
     // guided first job again: their jobs show the pre-job report and goals.)
     if (continueJob || loadStats().jobs > 0) { this.isFirstJob = false; this.guidedTutorial.setReplay(); }
-    this.startJobSelect(continueJob);
+    if (withOpening) void this.opening.play().then(() => { this.startJobSelect(); setTimeout(() => this.warmHud(), 900); });
+    else this.startJobSelect(continueJob);
     // Get the browser ready to draw the HUD while the menu is being read (after
     // the title's fade). Picked a job first? Then the loading screen waits for it
-    if (!continueJob) setTimeout(() => this.warmHud(), 700);
+    if (!continueJob && !withOpening) setTimeout(() => this.warmHud(), 700);
 
     // Register update loop
     this.engine.onUpdate(this.update.bind(this));
     // Only draw the 3D scene while it can actually change: during play, the
     // inspection pass and photo mode. In menus, reports and the pause menu
     // the world is frozen, so the last frame is simply kept on screen.
-    this.engine.renderHold = () => !(this.photoMode.active || this.inspectionPass
+    this.engine.renderHold = () => !(this.photoMode.active || this.inspectionPass || this.opening.drawing
       || (this.gameStarted && !this.jobComplete && !this.isPaused));
 
-    // Init audio on first user interaction (use { once: true } to auto-cleanup)
-    const initAudio = () => {
-      if (!this.audioReady) {
-        this.audio.init();
-        this.audioReady = true;
-        const st = getSettings();
-        this.audio.setVolumes(st.masterVolume, st.effectsVolume, st.ambienceVolume, st.musicVolume);
-        // Remove the other listener since only one fires first
-        window.removeEventListener('keydown', initAudio);
-        window.removeEventListener('click', initAudio);
-      }
-    };
-    window.addEventListener('keydown', initAudio);
-    window.addEventListener('click', initAudio);
+    // Start the sound on the first click or key press
+    window.addEventListener('keydown', () => this.startAudio(), { once: true });
+    window.addEventListener('click', () => this.startAudio(), { once: true });
     // (The profile displays and HUD are drawn once a job's world exists:
     // update() refreshes them every frame of play.)
+  }
+
+  /** Browsers only allow sound after a click or key press: from then on, this turns it on */
+  startAudio(): void {
+    if (this.audioReady) return;
+    this.audio.init();
+    this.audioReady = true;
+    const st = getSettings();
+    this.audio.setVolumes(st.masterVolume, st.effectsVolume, st.ambienceVolume, st.musicVolume);
   }
 
   // ---- MAIN UPDATE LOOP ----
@@ -499,6 +513,8 @@ export class Game {
     this.touch?.syncGrinding(this.isGrinding);
     this.perfOverlay.update(this.engine.renderer.info.render);
     this.watchQuality();
+    // The opening film runs itself
+    if (this.opening.active) { this.opening.update(dt); this.input.endFrame(); return; }
     // The groove (#43) only lasts while a job is really being played
     if (!this.gameStarted || this.isPaused || this.jobComplete || this.inspectionPass || this.loading
         || this.settingsMenu.isOpen || this.photoMode.active) this.moments.idle();
@@ -547,7 +563,7 @@ export class Game {
     // R restarts the current job (only during active play — never from menus)
     if (this.input.wasKeyPressed('r') && this.gameStarted && !this.jobComplete
         && !this.inspectionPass && this.currentJob) {
-      this.rebuildForJob(this.currentJob);
+      this.loadJob(this.currentJob); // (like Restart in the pause menu)
       this.input.endFrame();
       return;
     }
@@ -783,7 +799,8 @@ export class Game {
    * Start a job behind a fade, so there's no hard cut or frozen frame:
    *   1. fade to the curtain (the job menu already did this when a job was
    *      picked; then this step is instant) and show the loading bar
-   *   2. build the world (rebuildForJob: the slow, blocking part)
+   *   2. build the world, a bit per frame, so the bar keeps moving and shows
+   *      how far it really is (rebuildSteps; see core/slices.ts)
    *   3. wait until its shaders are compiled and everything has reached the
    *      graphics card (on a slow machine too: an early start just means
    *      freezing during play instead). 20 s is only a safety net
@@ -792,33 +809,43 @@ export class Game {
    * (The play-test scripts call rebuildForJob directly, with no fade.)
    */
   loadJob(job: JobDefinition): void {
-    this.loading = true;
-    void fadeOut(200).then(() => {
-      showLoading(job.name);
-      setLoadingProgress(0.1);
-      // Two frames, so the curtain and bar are really on screen before the build
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        try {
-          this.rebuildForJob(job);
-        } catch (e) {
-          // Never leave the player stuck behind the curtain
-          console.error('[STAYING ON TRACK] Job failed to load:', e);
-        }
-        const started = performance.now();
-        const waitForShaders = () => {
-          const t = performance.now() - started;
-          // The bar creeps towards 90% while compiling, then jumps to full
-          setLoadingProgress(0.3 + 0.6 * Math.min(1, t / 1500));
-          if ((this.engine.isCompiling || !this.hudReady) && t < 20000) { requestAnimationFrame(waitForShaders); return; }
-          setLoadingProgress(1);
-          setTimeout(() => {
-            this.loading = false;
-            void fadeIn(400);
-          }, 120);
-        };
-        requestAnimationFrame(waitForShaders);
-      }));
+    if (this.loading) return; // (two clicks on Restart: one world at a time)
+    void this.loadBehindCurtain(job.name, () => this.rebuildSteps(job)).then(() => {
+      setTimeout(() => {
+        this.loading = false;
+        void fadeIn(400);
+      }, 120);
     });
+  }
+
+  /** Steps 1-3 of loadJob, also for watching a best run (GhostReplay). `loading` stays true: the caller ends it */
+  async loadBehindCurtain(title: string, build: () => Steps): Promise<void> {
+    this.loading = true;
+    await fadeOut(200);
+    showLoading(title);
+    setLoadingProgress(0.05);
+    // Two frames, so the curtain and bar are really on screen before the build
+    await nextFrame();
+    await nextFrame();
+    // (the marks show up in the browser's profiler, and scripts/census.mjs reads them)
+    performance.mark('job: build');
+    this.engine.holdPicture(true);
+    try {
+      await runInSlices(build(), (done) => setLoadingProgress(0.05 + 0.75 * done));
+    } catch (e) {
+      // Never leave the player stuck behind the curtain
+      console.error('[STAYING ON TRACK] Job failed to load:', e);
+    }
+    this.engine.holdPicture(false);
+    performance.mark('job: shaders');
+    const started = performance.now();
+    for (let t = 0; (this.engine.isCompiling || !this.hudReady) && t < 20000; t = performance.now() - started) {
+      // The bar creeps towards 95% while compiling, then jumps to full
+      setLoadingProgress(0.8 + 0.15 * Math.min(1, t / 1000));
+      await nextFrame();
+    }
+    performance.mark('job: ready');
+    setLoadingProgress(1);
   }
 
   /** The browser has everything it needs to draw the HUD (first job only: ui/warmHud.ts) */
@@ -827,10 +854,15 @@ export class Game {
     if (!this.hudReady) void warmUpHud().then(() => { this.hudReady = true; });
   }
 
-  /** Tear down current job and rebuild for a new one */
+  /** Tear down current job and rebuild for a new one, all at once (the play-test scripts use this) */
   rebuildForJob(job: JobDefinition): void {
+    runNow(this.rebuildSteps(job));
+  }
+
+  /** The same, in steps (see loadJob) */
+  *rebuildSteps(job: JobDefinition): Steps {
     const session = this.session;
-    this.ensureGrinder();
+    yield* this.ensureGrinder();
     // Freeze gameplay until startGame() runs (the pre-job report may be showing)
     this.gameStarted = false;
     this.jobComplete = false;
@@ -852,11 +884,13 @@ export class Game {
 
     this.applyQuality(); // a preset changed mid-job is now applied in full (Engine.setShadows)
     this.warmHud(); // (normally done already, behind the job menu)
-    this.world.buildWorld(job);
+    yield 0;
+    yield* part(this.world.buildWorld(job), 0, 0.85);
     this.grinding.startJob();
     this.hud.startJob(job); // HUD layers for this player, route colour
     this.moments.startJob(job); // set pieces placed on this track, fresh block chimes / groove
     this.hud.showLoadingTip(job);
+    yield 0.9;
     // Compile every shader for the new world now (in the background), so the
     // first spark / freight train / headlight doesn't stall the game mid-play
     this.engine.prewarm();
@@ -875,6 +909,7 @@ export class Game {
     this.ghostReplay.resetRecording();
     session.overgrindCount = 0;
     this.trackMap.setGhostPosition(-1);
+    yield 0.95;
     // First draw of the rail profile panels and the track map now, behind the
     // loading screen: the first one builds their cached grids and lays out
     // all their text, which used to freeze the first frame of play

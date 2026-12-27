@@ -43,13 +43,23 @@ export class AcrossLine {
   private readonly sign: number;
   /** The straight part, measured along world x */
   private readonly straightX: number;
+  /** The furthest its z ever gets from o.z, and how much longer "along z" can be than "straight across" (for farFrom) */
+  private readonly mostOff: number;
+  private readonly steepest: number;
 
   constructor(private readonly o: AcrossOptions) {
     this.sign = o.rightX >= 0 ? 1 : -1;
+    // Measured flat: on banked track "right" points a little downhill, which
+    // made it up to 1% short, and the road join the far road in the wrong place
+    const flat = Math.hypot(o.rightX, o.rightZ) || 1;
     // (a railway that ran straight across the map would divide by zero)
-    const across = Math.max(0.2, Math.abs(o.rightX)) * this.sign;
-    this.slope = o.rightZ / across;
+    const across = Math.max(0.2, Math.abs(o.rightX) / flat) * this.sign;
+    this.slope = o.rightZ / flat / across;
     this.straightX = o.straight * Math.abs(across);
+    const wander = Math.abs(o.wander ?? 0);
+    this.mostOff = Math.abs(this.slope) * (this.straightX + EASE) + wander;
+    // (its bends: how steep the sine in centreZ can get, plus its soft start and end)
+    this.steepest = Math.hypot(1, Math.abs(this.slope) + wander * (1 / 90 + 1.5 / 90 + 1.5 / 110));
   }
 
   /** z of its centre line at a world x */
@@ -83,6 +93,14 @@ export class AcrossLine {
     const a = Math.abs(dx);
     const out = a <= this.straightX ? a * (this.o.straight / this.straightX) : this.o.straight + (a - this.straightX);
     return Math.sign(dx) * out;
+  }
+
+  /**
+   * Quick check, much cheaper than distanceTo: is a spot at this z certainly
+   * more than `metres` from the line, whatever its x? (false = maybe not)
+   */
+  farFrom(z: number, metres: number): boolean {
+    return Math.abs(z - this.o.z) > this.mostOff + metres * this.steepest;
   }
 
   /** Metres from (x, z) to the centre line */

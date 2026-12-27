@@ -1,6 +1,7 @@
 /**
- * RailGrinder - The rail grinding consist: 9 cars, built from simple boxes
- * and cylinders, then merged so each car is only a few draw calls.
+ * RailGrinder - The rail grinding consist: 9 cars, built from ~4,000 simple
+ * boxes and cylinders, then merged so the whole train is only a few draw calls
+ * (see core/movingParts.ts).
  *
  * Order along the track, front (+z, direction of travel) to back:
  *
@@ -21,7 +22,9 @@
  */
 
 import * as THREE from 'three';
-import { bakeStatic, createVertexPbrMaterial } from '../core/bakeStatic';
+import { createVertexPbrMaterial } from '../core/bakeStatic';
+import { MovingParts } from '../core/movingParts';
+import { part, type Steps } from '../core/slices';
 
 /** Half the distance between the wheels' running circles (m) */
 const WG = 0.72;
@@ -64,40 +67,52 @@ export interface GrinderCar { group: THREE.Group; offset: number; halfLength: nu
  *   grime    brown toward the bottom, where brake dust, ballast dust and
  *            grinding fines collect, in streaks; a little soot on the roof
  *
- * `position` in the shader is the place inside the car (the merged meshes are
- * stored in car space), so the paint stays put however the car moves.
+ * Which of these a piece gets is stored in its corners, in `aPaint`: see PAINT.
+ * `position` in the shader is the place inside the car (each part's corners are
+ * stored in its own space), so the paint stays put however the car moves.
  */
-function addPaint(mat: THREE.MeshStandardMaterial, name: string, lining: boolean): void {
+const PAINT = {
+  /** The stones: always freshly worn, and their height isn't height in the car */
+  clean: 0,
+  /** Everything else: grime */
+  parts: 1,
+  /** Body paint and trim: lining, panels and grime */
+  body: 2,
+};
+function addPaint(mat: THREE.MeshStandardMaterial): void {
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey.bind(mat);
   mat.onBeforeCompile = (shader, renderer) => {
     prevCompile.call(mat, shader, renderer);
-    shader.vertexShader = 'varying vec3 vCarPos;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\n  vCarPos = position;');
+    shader.vertexShader = 'attribute float aPaint;\nvarying float vPaint;\nvarying vec3 vCarPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n  vCarPos = position;\n  vPaint = aPaint;');
     shader.fragmentShader = `varying vec3 vCarPos;
+      varying float vPaint;
       float carHash(float n) { return fract(sin(n * 91.7) * 4375.5); }
       ` + shader.fragmentShader.replace(
       '#include <color_fragment>', `#include <color_fragment>
-      ${lining ? `
-      // Steel sheets 1.9 m long, none quite the same shade
-      float sheet = floor(vCarPos.z / 1.9 + 0.5);
-      diffuseColor.rgb *= 0.95 + 0.09 * carHash(sheet + 3.0);
-      diffuseColor.rgb *= 1.0 + 0.1 * smoothstep(2.3, 2.85, vCarPos.y);
-      // Charcoal band and white pinstripe
-      float band = step(${DECK_Y.toFixed(2)}, vCarPos.y) * step(vCarPos.y, 1.58);
-      float pin = step(1.58, vCarPos.y) * step(vCarPos.y, 1.66);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.038, 0.048), band);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.86, 0.82), pin);` : ''}
+      if (vPaint > 1.5) {
+        // Steel sheets 1.9 m long, none quite the same shade
+        float sheet = floor(vCarPos.z / 1.9 + 0.5);
+        diffuseColor.rgb *= 0.95 + 0.09 * carHash(sheet + 3.0);
+        diffuseColor.rgb *= 1.0 + 0.1 * smoothstep(2.3, 2.85, vCarPos.y);
+        // Charcoal band and white pinstripe
+        float band = step(${DECK_Y.toFixed(2)}, vCarPos.y) * step(vCarPos.y, 1.58);
+        float pin = step(1.58, vCarPos.y) * step(vCarPos.y, 1.66);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.035, 0.038, 0.048), band);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.86, 0.82), pin);
+      }
       // 1 at the bottom of the body, 0 from about 2.6 m up, running down in streaks
+      float dirty = step(0.5, vPaint);
       float streak = carHash(floor(vCarPos.z * 5.0)) * 0.5 + carHash(floor(vCarPos.z * 1.7) + 40.0) * 0.5;
       float grime = 1.0 - smoothstep(0.9, 1.9 + 0.9 * streak, vCarPos.y);
       // a little exhaust soot on the roofs
       float soot = smoothstep(3.5, 4.3, vCarPos.y) * 0.22;
-      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.56, 0.45), grime * 0.7);
-      diffuseColor.rgb *= 1.0 - soot;`);
+      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.56, 0.45), grime * 0.7 * dirty);
+      diffuseColor.rgb *= 1.0 - soot * dirty;`);
   };
   // A different shader from the plain version: give it its own cache key
-  mat.customProgramCacheKey = () => prevKey() + '|paint-' + name;
+  mat.customProgramCacheKey = () => prevKey() + '|paint';
 }
 
 /** Texture with every car number on it (rows), for side plates and number boards */
@@ -133,23 +148,22 @@ export class RailGrinder {
   /**
    * The stones themselves, one group per rail per grinding car, pivoting on
    * the rail head: they tilt to the angle you set and lift when you take the
-   * pressure off (each is one merged mesh).
+   * pressure off.
    */
   private stoneSets: { group: THREE.Object3D; side: -1 | 1; restY: number }[] = [];
   private stoneAngle = { left: 0, right: 0 };
   private stoneLift = { left: 0, right: 0 };
   /** Seconds left of the little hop the stones make crossing into a new section */
   private hop = 0;
-  /** Shared by every car: plain colours are stored per vertex (see bakeStatic) */
-  private vertexMat = createVertexPbrMaterial();
-  /** Same, without grime: for the stones (their height isn't car height) */
-  private stoneMat = createVertexPbrMaterial();
+  /** The whole train, drawn as a few meshes (one per kind of paint) */
+  private merged!: MovingParts;
   private grindModuleRestY: number[] = [];
   private _grinding = false;
   private m: Record<string, THREE.Material>;
   /** Which car is being built (picks its number on the label texture) */
   private carIndex = 0;
 
+  /** It still has to be built: call build() (all at once with runNow, or a bit per frame) */
   constructor() {
     this.group = new THREE.Group();
     const labelTex = createLabelTexture();
@@ -183,16 +197,47 @@ export class RailGrinder {
       // Slightly self-lit so the number boards read at night.
       label: new THREE.MeshStandardMaterial({ map: labelTex, emissiveMap: labelTex, emissive: 0xffffff, emissiveIntensity: 0.35, roughness: 0.6 }),
     };
-    // Lining and grime (body paint and trim), and grime alone on all the
-    // plain parts merged into the shared per-vertex material
-    addPaint(this.vertexMat, 'parts', false);
-    addPaint(this.m.body as THREE.MeshStandardMaterial, 'body', true);
-    addPaint(this.m.bodyDk as THREE.MeshStandardMaterial, 'body', true);
 
+  }
+
+  /** Make its ~4,000 pieces and merge them (in steps: see core/slices.ts) */
+  *build(): Steps {
     // Built back to front: the order (and so the index in `cars`) matters to
     // setUpgrades and the car numbers
-    this.buildRearCab(-42); this.buildWater(-26); this.buildGrind(-12); this.buildGrind(0);
-    this.buildGrind(12); this.buildGrind(24); this.buildWater(38); this.buildGen(52); this.buildLead(67);
+    const cars: [(z: number) => void, number][] = [
+      [this.buildRearCab, -42], [this.buildWater, -26], [this.buildGrind, -12], [this.buildGrind, 0],
+      [this.buildGrind, 12], [this.buildGrind, 24], [this.buildWater, 38], [this.buildGen, 52], [this.buildLead, 67],
+    ];
+    for (const [i, [make, z]] of cars.entries()) {
+      make.call(this, z);
+      yield 0.05 * (i + 1);
+    }
+    this.buildUpgradeParts();
+
+    // Now merge all of it. The cars, the stone carriages and the stones each
+    // move on their own; every piece inside them stays put.
+    // Without this the consist alone was ~4,000 draw calls; now it is 5.
+    const vertexMaterial = createVertexPbrMaterial();
+    addPaint(vertexMaterial);
+    const m = this.m;
+    this.merged = new MovingParts(this.group,
+      [...this.cars.map((c) => c.group), ...this.grindModules, ...this.stoneSets.map((s) => s.group)], {
+        // ~20 plain paint/metal materials → one draw call
+        vertexMaterial,
+        // headlights and beacons change brightness every frame: keep their materials
+        animated: new Set<THREE.Material>([m.hl, m.beacon]),
+        extra: { name: 'aPaint', value: (from) => (from === m.body || from === m.bodyDk ? PAINT.body : this.stoneColours.has(from) ? PAINT.clean : PAINT.parts) },
+      }, true);
+    yield* part(this.merged.build(), 0.5, 1);
+  }
+
+  /** The stones' materials: copies of the train's, so they can be told apart when merging */
+  private readonly stoneColours = new Set<THREE.Material>();
+  private readonly stoneCopies = new Map<THREE.Material, THREE.Material>();
+  private cleanCopy(m: THREE.Material): THREE.Material {
+    let copy = this.stoneCopies.get(m);
+    if (!copy) { copy = m.clone(); this.stoneCopies.set(m, copy); this.stoneColours.add(copy); }
+    return copy;
   }
 
   setGrinding(a: boolean) { this._grinding = a; }
@@ -211,12 +256,12 @@ export class RailGrinder {
 
   /** Repaint the consist (career → paint schemes) */
   setLivery(bodyHex: string, trim: number): void {
-    (this.m.body as THREE.MeshStandardMaterial).color.set(bodyHex);
-    (this.m.bodyDk as THREE.MeshStandardMaterial).color.setHex(trim);
+    const body = this.m.body as THREE.MeshStandardMaterial, dark = this.m.bodyDk as THREE.MeshStandardMaterial;
+    body.color.set(bodyHex);
+    dark.color.setHex(trim);
+    this.merged.repaint(body);
+    this.merged.repaint(dark);
   }
-
-  /** Extra parts that show which upgrades you've bought (built on first use) */
-  private upgradeParts: Record<string, THREE.Object3D[][]> | null = null;
 
   /**
    * Show the bought upgrades on the consist:
@@ -225,60 +270,48 @@ export class RailGrinder {
    *   wideStones  - hazard-striped plates along the stone carriages
    */
   setUpgrades(levels: { cooling: number; compound: number; wideStones: number }): void {
-    this.upgradeParts ??= this.buildUpgradeParts();
-    for (const [id, parts] of Object.entries(this.upgradeParts)) {
-      const level = levels[id as keyof typeof levels] ?? 0;
-      parts.forEach((levelParts, i) => levelParts.forEach((p) => { p.visible = i < level; }));
+    for (const id of ['cooling', 'compound', 'wideStones'] as const) {
+      for (let level = 0; level < 3; level++) this.merged.show(id + level, level < (levels[id] ?? 0));
     }
   }
 
-  private buildUpgradeParts(): Record<string, THREE.Object3D[][]> {
-    const make = (car: THREE.Group, fill: (g: THREE.Group) => void) => {
+  /** The parts for every level of every upgrade. They start hidden: setUpgrades shows them */
+  private buildUpgradeParts(): void {
+    const make = (car: THREE.Group, name: string, fill: (g: THREE.Group) => void) => {
       const g = new THREE.Group();
       fill(g);
-      bakeStatic(g, { vertexMaterial: this.vertexMat });
-      g.visible = false;
+      for (const piece of g.children) piece.userData.optional = name; // (see MovingParts.show)
       car.add(g);
-      return g;
     };
     const water = [this.cars[1].group, this.cars[6].group];
     const grind = [2, 3, 4, 5].map((i) => this.cars[i].group);
-    // One list of parts (one per car) for each level of each upgrade
-    const cooling: THREE.Object3D[][] = [], compound: THREE.Object3D[][] = [], wide: THREE.Object3D[][] = [];
     for (let level = 0; level < 3; level++) {
       const z = -3 + level * 3;
-      const radiator: THREE.Object3D[] = [];
       for (const car of water) {
-        radiator.push(make(car, (g) => {
+        make(car, `cooling${level}`, (g) => {
           // sits on the catwalk along the top of the tank
           this.B(g, 1.3, 0.32, 1.1, this.m.roofGear, 0, 4.11, z);
           this.C(g, 0.38, 0.38, 0.06, 14, this.m.frame, 0, 4.29, z);
           this.C(g, 0.06, 0.06, 0.08, 8, this.m.pipe, 0, 4.34, z);
-        }));
+        });
       }
-      cooling.push(radiator);
 
-      const stripe: THREE.Object3D[] = [];
       for (const car of grind) {
-        stripe.push(make(car, (g) => {
+        make(car, `compound${level}`, (g) => {
           for (const s of [-1, 1]) this.B(g, 0.03, 0.07, 10, this.m.orange, s * 1.515, 1.75 - level * 0.12, 0);
-        }));
+        });
       }
-      compound.push(stripe);
 
       // Hazard plates hang just under the deck edge, above the stones (so
       // they don't hide them)
-      const skirt: THREE.Object3D[] = [];
       for (const car of grind) {
-        skirt.push(make(car, (g) => {
+        make(car, `wideStones${level}`, (g) => {
           for (const s of [-1, 1]) for (let k = 0; k < 4; k++) {
             this.B(g, 0.04, 0.16, 0.5, (k + level) % 2 ? this.m.frame : this.m.orange, s * 1.5, 0.86, -3.6 + level * 0.6 + k * 2.2);
           }
-        }));
+        });
       }
-      wide.push(skirt);
     }
-    return { cooling, compound, wideStones: wide };
   }
 
   /**
@@ -541,31 +574,8 @@ export class RailGrinder {
     this.seams(g, 1.505, dir > 0 ? 4.4 : -7.6, dir > 0 ? 7.6 : -4.4, DECK_Y + 0.05, 2.7, 2);
   }
 
-  /**
-   * Register a finished car. Its hundreds of fixed parts are merged into a few
-   * meshes — the drop-down grind modules stay separate because they move.
-   * Without this the consist alone was ~4,000 draw calls; now it is ~6 per car.
-   */
+  /** Register a finished car (the constructor merges them all at the end) */
   private reg(g: THREE.Group, off: number, hl: number) {
-    // The paint job goes by a point's height in the car (see addPaint), so
-    // move each body part's offset out of its transform and into its shape
-    for (const o of g.children as THREE.Mesh[]) {
-      if (!o.isMesh || (o.material !== this.m.body && o.material !== this.m.bodyDk)) continue;
-      o.updateMatrix();
-      o.geometry.applyMatrix4(o.matrix);
-      o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1);
-    }
-    bakeStatic(g, {
-      keep: new Set<THREE.Object3D>([...this.grindModules, ...this.stoneSets.map((s) => s.group)]),
-      // ~20 plain paint/metal materials → one draw call per car
-      vertexMaterial: this.vertexMat,
-      // headlights and beacons change brightness every frame: keep their materials
-      // (and body paint and trim change colour with the paint scheme, and have
-      // the lining painted on: see addPaint)
-      animated: new Set<THREE.Material>([this.m.hl, this.m.beacon, this.m.body, this.m.bodyDk]),
-      // all shadows from one shadow-only mesh per car
-      shadowProxy: true,
-    });
     this.cars.push({ group: g, offset: off, halfLength: hl });
     this.group.add(g);
     this.carIndex++;
@@ -734,8 +744,8 @@ export class RailGrinder {
     this.C(g, 0.07, 0.07, 0.03, 12, this.m.fmid, 0.4, 0.2, hl - 0.7, 0, Math.PI / 2);
     this.C(g, 0.015, 0.015, 0.8, 4, this.m.pipe, 0.4, 0.6, hl - 0.7);
 
-    // The two stone carriages. All of them drop together when grinding, so
-    // they are one group merged into a single mesh and moved as one.
+    // The two stone carriages. Both drop together when grinding, so they are
+    // one group, moved as one.
     const modules = new THREE.Group();
     g.add(modules);
     for (const zc of CARRIAGE_Z) {
@@ -759,7 +769,6 @@ export class RailGrinder {
       }
     }
     modules.traverse((o) => { o.castShadow = false; }); // under the car: shadow never visible
-    bakeStatic(modules, { vertexMaterial: this.vertexMat });
     this.grindModules.push(modules); this.grindModuleRestY.push(0);
 
     // The stones over each rail: an orange motor on top of a grey abrasive
@@ -778,9 +787,8 @@ export class RailGrinder {
         this.C(set, 0.17, 0.17, 0.05, 12, this.m.frame, 0, 0.52, z);    // motor cap
         this.B(set, 0.08, 0.12, 0.08, this.m.fmid, s * 0.15, 0.45, z);  // cable box
       }
-      set.traverse((o) => { o.castShadow = false; });
-      // own material copy without grime: the set's heights start at the rail
-      bakeStatic(set, { vertexMaterial: this.stoneMat });
+      // (materials of their own, so they stay clean: see PAINT)
+      set.traverse((o) => { o.castShadow = false; const mesh = o as THREE.Mesh; if (mesh.isMesh) mesh.material = this.cleanCopy(mesh.material as THREE.Material); });
       this.stoneSets.push({ group: set, side: s, restY: STONE_REST_Y });
     }
 

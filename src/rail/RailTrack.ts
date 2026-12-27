@@ -20,6 +20,8 @@ import { RailSegment, getGrindMarkTexture } from './RailSegment';
 import { RailBatch } from './RailBatch';
 import { createBallastGeometry, createBallastMaterial } from '../world/trackBed';
 import { disposeObject3D } from '../core/dispose';
+import { part, runNow, type Steps } from '../core/slices';
+import { fitCopies, fitStrip } from '../core/inView';
 import { seededRandom } from '../game/defects';
 
 const GAUGE_WIDTH = 1.6;
@@ -90,7 +92,11 @@ export class RailTrack {
   /** Banking angle at each control point (radians). Positive = right rail higher. */
   private bankAngles: number[];
 
-  constructor(controlPoints: THREE.Vector3[], bankAngles?: number[], maxSections?: number, sectionOffset: number = 0) {
+  /**
+   * @param later - don't build the rails, ties and ballast yet: the caller
+   *   does that with build(), a bit per frame (see core/slices.ts)
+   */
+  constructor(controlPoints: THREE.Vector3[], bankAngles?: number[], maxSections?: number, sectionOffset: number = 0, later = false) {
     this.group = new THREE.Group();
 
     this.path = new THREE.CatmullRomCurve3(controlPoints, false, 'catmullrom', 0.3);
@@ -105,10 +111,14 @@ export class RailTrack {
     // Default banking: compute from curvature
     this.bankAngles = bankAngles ?? this.computeBankAngles(controlPoints.length);
     this.buildLookup();
+    if (!later) runNow(this.build());
+  }
 
-    // Build all track elements along the curve
-    this.buildRails();
+  /** Build all track elements along the curve */
+  *build(): Steps {
+    yield* part(this.buildRails(), 0, 0.7);
     this.buildTies();
+    yield 0.9;
     this.buildBallast();
   }
 
@@ -286,7 +296,7 @@ export class RailTrack {
    * Build the rails: one RailSegment per 5 m per rail, all drawn together by
    * a single RailBatch. Slots 0..n-1 are the left rail, n..2n-1 the right.
    */
-  private buildRails(): void {
+  private *buildRails(): Steps {
     const transforms: THREE.Matrix4[] = [];
     const basis = new THREE.Matrix4();
     const quat = new THREE.Quaternion();
@@ -313,6 +323,7 @@ export class RailTrack {
     }
 
     const pointCount = new RailProfile().points.length;
+    yield 0.1;
     this.batch = new RailBatch(transforms, VISUAL_SEGMENT_LENGTH, pointCount, getGrindMarkTexture(), this.segmentCount);
     const activate = (seg: RailSegment) => this.activeSegments.add(seg);
     for (let i = 0; i < this.segmentCount; i++) {
@@ -321,10 +332,13 @@ export class RailTrack {
       this.rightProfiles.push(rp);
       this.leftSegments.push(new RailSegment(lp, this.batch, i, activate));
       this.rightSegments.push(new RailSegment(rp, this.batch, this.segmentCount + i, activate));
+      if (i % 20 === 19) yield 0.2 + 0.6 * (i / this.segmentCount);
     }
+    yield 0.8;
     const plain = new RailProfile();
     for (let slot = this.segmentCount * 2; slot < transforms.length; slot++) new RailSegment(plain, this.batch, slot);
     this.batch.finishBuild();
+    fitStrip(this.batch.railMesh, 20, 0.1); // (10 cm: grinding takes a little off the top)
     this.group.add(this.batch.railMesh, this.batch.shineMesh);
     this.buildFarRails(this.segmentCount * VISUAL_SEGMENT_LENGTH + RUN_ON_RAILS);
   }
@@ -402,6 +416,7 @@ export class RailTrack {
     }
     ties.instanceMatrix.needsUpdate = true;
     ties.receiveShadow = true;
+    fitCopies(ties); // only draw the ones in view
     this.group.add(ties);
     this.bedMeshes.push(ties);
   }
@@ -438,6 +453,7 @@ export class RailTrack {
     }
     ballast.instanceMatrix.needsUpdate = true;
     ballast.receiveShadow = true;
+    fitCopies(ballast);
     this.group.add(ballast);
     this.bedMeshes.push(ballast);
   }

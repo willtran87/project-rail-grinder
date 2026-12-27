@@ -32,6 +32,7 @@ npm run dev        # open http://localhost:5173 and click the title screen
 | `npm run preview` | Serve the production build |
 | `npm test` | Unit tests (Vitest) |
 | `npm run playtest` | A bot plays whole jobs and writes `playtest/report.json` |
+| `npm run opening` | Every shot of the opening film as one picture, `visual/current/opening.png` |
 | `npm run visual` | Screenshot check against `visual/baseline/` |
 
 ## Controls

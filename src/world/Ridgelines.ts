@@ -13,10 +13,20 @@
  * facets in the sunlight. Colour is per vertex (forest → rock → snow by
  * height, then faded toward the sky's haze for distance), so ALL ranges on
  * both sides are one mesh: a single draw call.
+ *
+ * On snowy routes the snow lies all the way down: it thins out softly over
+ * the woods and on the steep rock, and the hills' feet are as white as the
+ * land around them, with a gentler slope where the two meet.
+ *
+ * VALLEYS: where a road or a river goes through, the nearer ranges sink away
+ * to let it pass (it used to run straight into the hillside). The furthest
+ * range closes the view behind.
  */
 
 import * as THREE from 'three';
+import { weld } from '../core/weld';
 import type { Region } from '../types/rail';
+import { valueNoise } from './Terrain';
 
 interface RangeLook {
   forest: number;    // lower slopes
@@ -41,12 +51,44 @@ const LOOKS: Record<Region, RangeLook> = {
 const PAST_ENDS = 700;
 
 /** Layers from nearest to furthest: distance from the track (m), height share, haze */
+// (valley: how far from a road or river a range is back to its full height (m); 0 = no valleys)
 const LAYERS = [
-  { dist: 125, height: 0.42, haze: 0.0, step: 9 },
-  { dist: 185, height: 0.6, haze: 0.22, step: 11 },
-  { dist: 265, height: 0.82, haze: 0.42, step: 13 },
-  { dist: 370, height: 1.0, haze: 0.6, step: 16 },
+  { dist: 125, height: 0.42, haze: 0.0, step: 9, valley: 70 },
+  { dist: 185, height: 0.6, haze: 0.22, step: 11, valley: 95 },
+  { dist: 265, height: 0.82, haze: 0.42, step: 13, valley: 130 },
+  { dist: 370, height: 1.0, haze: 0.6, step: 16, valley: 0 },
 ];
+
+/** Smooth 0..1 step (same as GLSL smoothstep) */
+function smooth(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * How much of a range's height is left at a spot, 0..1.
+ * @param away - metres to the nearest road or river (Infinity = none)
+ * @param valley - how wide the valley around it is
+ */
+export function valleyShare(away: number, valley: number): number {
+  return valley > 0 ? smooth(4, valley, away) : 1;
+}
+
+/**
+ * How a snowy hillside is covered at some height, each 0..1: `woods` = how
+ * dark with snow-dusted trees, `rock` = how much bare rock shows. What's left
+ * is snow. Soft patches, and none of either at the foot, where the hill meets
+ * the snowy ground.
+ * @param up - metres above the foot
+ * @param share - height as a share of the tallest range
+ * @param treeLine - the share where trees stop
+ * @param patch - soft noise, 0..1
+ */
+export function snowCover(up: number, share: number, treeLine: number, patch: number): { woods: number; rock: number } {
+  const woods = smooth(0.36, 0.62, patch) * smooth(3, 11, up) * (1 - smooth(treeLine * 0.55, treeLine, share));
+  const rock = smooth(0.5, 0.8, 1 - patch) * smooth(treeLine * 0.7, treeLine * 1.2, share);
+  return { woods: woods * 0.72, rock: rock * 0.55 };
+}
 
 function hash1(i: number, seed: number): number {
   let h = Math.imul(i, 374761393) ^ Math.imul(seed, 668265263);
@@ -79,8 +121,10 @@ export interface RidgeOptions {
   scale: number;
   /** No ranges on this side (open sea) */
   clearSide?: -1 | 1;
-  /** 0..1 snow on the route: snow reaches further down */
+  /** 0..1 snow on the route: over 0.3, the hills are white all the way down */
   snow: number;
+  /** Metres from a spot to the nearest road or river: the ranges open up around them */
+  passes?: (x: number, z: number) => number;
   seed: number;
 }
 
@@ -98,10 +142,16 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
   const c = new THREE.Color();
   const snowLine = look.snowLine - o.snow * 0.35;
 
+  const snowy = o.snow > 0.3;
+  const cDusted = new THREE.Color(0x5c7d78); // woods under snow, seen from afar
+  const cFoot = new THREE.Color(0xe6ebf2);   // the snow at the foot, like the ground's
+
   // Cross-section of a ridge: front foot → front shoulder → crest → back shoulder → back foot
-  // (offsets across, as a share of the ridge's local height; heights as a share of the crest)
-  const ACROSS = [-1.5, -0.7, 0, 0.6, 1.4];
-  const UP = [-0.12, 0.52, 1, 0.5, -0.12];
+  // (offsets across, as a share of the ridge's local height; heights as a share of the crest).
+  // Snowy hills get two more steps at the front, easing out into the land.
+  const ACROSS = snowy ? [-2.1, -1.5, -1.0, -0.6, 0, 0.6, 1.4] : [-1.5, -0.7, 0, 0.6, 1.4];
+  const UP = snowy ? [-0.12, 0.1, 0.28, 0.56, 1, 0.5, -0.12] : [-0.12, 0.52, 1, 0.5, -0.12];
+  const last = ACROSS.length - 1, crestAt = UP.indexOf(1);
 
   for (const side of [-1, 1] as const) {
     if (o.clearSide === side) continue;
@@ -121,12 +171,19 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
         const wander = (noise1(z / 160, seed + 3) - 0.5) * 70; // the ridge weaves nearer and further
         const ring: THREE.Vector3[] = [];
         for (let k = 0; k < ACROSS.length; k++) {
-          const jitter = (k === 0 || k === 4) ? 0 : (hash1(r * 7 + k, seed + 13) - 0.5);
+          const jitter = (k === 0 || k === last) ? 0 : (hash1(r * 7 + k, seed + 13) - 0.5);
           const lat = layer.dist + wander + ACROSS[k] * Math.max(40, crest * 1.2) + jitter * 14;
-          const y = UP[k] * crest + (k === 2 ? 0 : jitter * crest * 0.18) - 4;
+          const y = UP[k] * crest + (k === crestAt ? 0 : jitter * crest * 0.18) - 4;
           // Follow the track loosely (far ridges hardly at all)
-          const cx = o.centre(z) * (1 - li * 0.2);
-          ring.push(new THREE.Vector3(cx + side * o.rightSign * lat, y, z));
+          const x = o.centre(z) * (1 - li * 0.2) + side * o.rightSign * lat;
+          ring.push(new THREE.Vector3(x, y, z));
+        }
+        // Sink away around a road or river, down under the ground right beside it.
+        // (The whole slice together: a hill then ends in a ridge, not in odd little peaks)
+        if (o.passes && layer.valley) {
+          const away = Math.min(...ring.map((v) => o.passes!(v.x, v.z)));
+          const share = valleyShare(away, layer.valley);
+          for (const v of ring) v.y = v.y * share - 14 * (1 - share);
         }
         grid.push(ring);
       }
@@ -138,13 +195,25 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
         else c.copy(cRock).lerp(cForest, 0.25 * Math.max(0, 1 - hf * 2));
         return c.lerp(cHaze, layer.haze);
       };
-      // Two triangles per quad; each triangle gets its own vertices (flat facets)
+      /** Snowy routes: each corner has its own colour, so snow, woods and rock run into each other */
+      const snowAt = (v: THREE.Vector3): THREE.Color => {
+        const patch = valueNoise(v.x / 34, v.z / 34, seed) * 0.65 + valueNoise(v.x / 13, v.z / 13, seed + 1) * 0.35;
+        const { woods, rock } = snowCover(v.y + 1, Math.max(0, v.y) / maxH, look.treeLine, patch);
+        c.copy(cFoot).lerp(cSnow, smooth(2, 14, v.y)).lerp(cDusted, woods).lerp(cRock, rock);
+        return c.lerp(cHaze, layer.haze);
+      };
+      // Two triangles per quad, each with its own colour
       const push = (v: THREE.Vector3, cc: THREE.Color) => { pos.push(v.x, v.y, v.z); col.push(cc.r, cc.g, cc.b); };
       for (let r = 0; r < ringCount - 1; r++) {
         for (let k = 0; k < ACROSS.length - 1; k++) {
           const a = grid[r][k], b = grid[r][k + 1], cc = grid[r + 1][k], d = grid[r + 1][k + 1];
           // Colour each triangle by its highest corner (peaks get the snow)
           const tri = (p: THREE.Vector3, q: THREE.Vector3, s: THREE.Vector3) => {
+            if (snowy) {
+              const order = side * o.rightSign > 0 ? [p, s, q] : [p, q, s];
+              for (const v of order) push(v, snowAt(v));
+              return;
+            }
             const top = p.y > q.y ? (p.y > s.y ? p : s) : (q.y > s.y ? q : s);
             const tc = colourAt(top, k, r - extra).clone();
             // Face the outside of the ridge toward the track (front faces)
@@ -161,8 +230,10 @@ export function buildRidgelines(o: RidgeOptions): THREE.Mesh | null {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  geo.computeVertexNormals();
   geo.computeBoundingSphere();
+  // Corners with the same place and colour are stored once. (No normals: flat
+  // shading works out which way a triangle faces from the picture itself)
+  weld(geo);
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'ridgelines';
