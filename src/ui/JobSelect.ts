@@ -31,7 +31,7 @@ import type { Season } from '../world/Seasons';
 import { loadRecords, formatTime, type JobRecord } from '../game/progress';
 import { generateRoute, dailyRoute, todayKey, type GeneratedRoute } from '../game/routes';
 import { LONG_HAUL_SHIFTS, type LongHaul } from '../game/depth';
-import { loadJSON, saveJSON } from '../core/storage';
+import { loadJSON, saveJSON, escapeHtml } from '../core/storage';
 
 const HAUL_KEY = 'longhaul-v1';
 /** The long-haul contract in progress (a new one starts when the last finishes) */
@@ -461,8 +461,8 @@ export class JobSelect {
     const condColor = cond === null ? '#888' : cond >= 85 ? '#44cc44' : cond >= 65 ? '#ffaa00' : '#ff5544';
     return `
       <div style="margin-left: auto; text-align: right;" title="Your personal best (completed ${record.completions}x)">
-        ${gm ? `<span style="color: ${GRADE_COLORS[gm.grade]}; font-weight: 700; font-size: 14px;">${gm.grade}</span>
-               ${gm.medal ? MEDAL_ICON[gm.medal] : ''}` : ''}
+        ${gm ? `<span style="color: ${GRADE_COLORS[gm.grade] ?? '#aaa'}; font-weight: 700; font-size: 14px;">${escapeHtml(gm.grade)}</span>
+               ${gm.medal && MEDAL_ICON[gm.medal] ? MEDAL_ICON[gm.medal] : ''}` : ''}
         <span style="color: #ffdd00; letter-spacing: 1px;">${stars}</span>
         <span style="color: #aaa;">RQI ${record.bestRQI.toFixed(0)} · ${formatTime(record.bestTime)}</span>
         ${cond !== null ? `<div style="font-size: 10px; color: ${condColor}; margin-top: 2px;"
@@ -680,10 +680,10 @@ export class JobSelect {
             : `3★ or better earns <b>${ev.livery.name}</b> paint and a museum find (this season only)`}</div>
         </div></div>
         <div class="mode-card" style="--c: #7dff8a; cursor: default;"><div class="card-text">
-          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #7dff8a;">WEEKLY LADDER · ${ladder.week}</div>
+          <div style="font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #7dff8a;">WEEKLY LADDER · ${escapeHtml(ladder.week)}</div>
           <div style="font-size: 12px; color: #a8b0cc; margin: 4px 0 6px;">Beat your own best pay on each route this week</div>
           ${ladder.routes.map((id) => { const j = JOBS.find((x) => x.id === id); const best = loadBoard(id)[0]; const done = ladder.done.includes(id);
-            return `<div style="font-size: 12px; margin: 3px 0; color: ${done ? '#7dff8a' : '#ddd'};">${done ? '✓' : '○'} ${j ? j.name.split(' — ')[0] : id}
+            return `<div style="font-size: 12px; margin: 3px 0; color: ${done ? '#7dff8a' : '#ddd'};">${done ? '✓' : '○'} ${escapeHtml(j ? j.name.split(' — ')[0] : id)}
               <span style="color:#888; font-size: 11px;">${done ? 'done' : best ? `beat ${formatMoney(best.score)}` : 'finish it once'}</span></div>`; }).join('')}
           <div style="font-size: 11px; color: #ffcc77; margin-top: 6px;">${formatMoney(LADDER_RUNG_PAY)} a rung · all three +${formatMoney(LADDER_TOP_PAY)} and a streak saver</div>
         </div></div>` : ''}
@@ -772,7 +772,7 @@ export class JobSelect {
       if (!b.length) return '';
       return `<div style="margin-bottom: 10px;"><div style="font-size: 12px; color: #ffcc55; margin-bottom: 3px;">${j.name}</div>
         ${b.slice(0, 5).map((e, i) => `<div style="font-family: var(--ui-mono, monospace); font-size: 11px; color: ${i === 0 ? '#ffdd00' : '#bbb'};">
-          ${i + 1}. ${e.initials.padEnd(3)} &nbsp;$${e.score.toLocaleString('en-US')} &nbsp;<span style="color:${GRADE_COLORS[e.grade as Grade]}">${e.grade}</span> &nbsp;${formatTime(e.time)}</div>`).join('')}</div>`;
+          ${i + 1}. ${escapeHtml(e.initials.padEnd(3))} &nbsp;$${e.score.toLocaleString('en-US')} &nbsp;<span style="color:${GRADE_COLORS[e.grade as Grade] ?? '#bbb'}">${escapeHtml(e.grade)}</span> &nbsp;${formatTime(e.time)}</div>`).join('')}</div>`;
     }).join('') || '<div style="color:#666; font-size: 12px;">No runs on the board yet.</div>';
 
     // The page is a list of collapsible sections (<details>): the overview and
@@ -813,7 +813,7 @@ export class JobSelect {
         <div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">BEST GRADES</div>
         <div style="display:flex; gap: 10px; flex-wrap: wrap; margin-bottom: 22px;">
           ${JOBS.map((j) => { const g = grades[j.id]; return `<div style="background: #20284a; border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; padding: 8px 12px; font-size: 12px;">
-            ${j.location} <b style="color:${g ? GRADE_COLORS[g.grade] : '#555'}; margin-left: 6px;">${g ? g.grade : '–'}</b> ${g?.medal ? MEDAL_ICON[g.medal] : ''}</div>`; }).join('')}
+            ${j.location} <b style="color:${g ? GRADE_COLORS[g.grade] ?? '#555' : '#555'}; margin-left: 6px;">${g ? escapeHtml(g.grade) : '–'}</b> ${g?.medal && MEDAL_ICON[g.medal] ? MEDAL_ICON[g.medal] : ''}</div>`; }).join('')}
         </div>
         ${end}
         ${sec(`RANK & STARS · ★ ${progress.stars} · ${rankNow.rank.name.toUpperCase()}`, true)}
@@ -838,8 +838,8 @@ export class JobSelect {
         ${end}
         ${sec('THIS WEEK: LADDER, STREAK SAVERS, LOGIN BONUS')}
         <div style="${small}">
-          <div><b style="color:#7dff8a;">Weekly ladder ${ladder.week}:</b> ${ladder.done.length}/${ladder.routes.length} rungs.
-            Beat your own best pay on ${ladder.routes.map((id) => JOBS.find((x) => x.id === id)?.name.split(' — ')[0] ?? id).join(', ')}
+          <div><b style="color:#7dff8a;">Weekly ladder ${escapeHtml(ladder.week)}:</b> ${ladder.done.length}/${ladder.routes.length} rungs.
+            Beat your own best pay on ${ladder.routes.map((id) => escapeHtml(JOBS.find((x) => x.id === id)?.name.split(' — ')[0] ?? id)).join(', ')}
             (${formatMoney(LADDER_RUNG_PAY)} a rung, +${formatMoney(LADDER_TOP_PAY)} and a streak saver for all three).</div>
           <div style="margin-top: 6px;"><b style="color:#8ad0ff;">Streak savers: ${savers.savers}/${MAX_SAVERS}.</b>
             A saver keeps your combo alive once when a section goes wrong. You earn one every ${PERFECTS_PER_SAVER} perfect passes
@@ -874,11 +874,11 @@ export class JobSelect {
           const evLiveries = EVENTS.filter((e) => loadEventRewards().includes(e.livery.id));
           return `<div style="font-size: 11px; font-weight: 700; letter-spacing: 3px; color: #a8b0cc; margin-bottom: 8px;">CUSTOM PAINT & NUMBER ${canCustom ? '' : '· 🔒 reach rank Operator'}</div>
           <div style="display:flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 10px; opacity: ${canCustom ? 1 : 0.45};">
-            <label style="font-size: 11px; color:#aaa;">Body <input type="color" data-paint="body" value="${paint.body}" ${canCustom ? '' : 'disabled'}></label>
-            <label style="font-size: 11px; color:#aaa;">Trim <input type="color" data-paint="trim" value="${paint.trim}" ${canCustom ? '' : 'disabled'}></label>
-            <label style="font-size: 11px; color:#aaa;">Number <input data-paint="number" value="${paint.number}" maxlength="4" ${canCustom ? '' : 'disabled'}
+            <label style="font-size: 11px; color:#aaa;">Body <input type="color" data-paint="body" value="${escapeHtml(paint.body)}" ${canCustom ? '' : 'disabled'}></label>
+            <label style="font-size: 11px; color:#aaa;">Trim <input type="color" data-paint="trim" value="${escapeHtml(paint.trim)}" ${canCustom ? '' : 'disabled'}></label>
+            <label style="font-size: 11px; color:#aaa;">Number <input data-paint="number" value="${escapeHtml(paint.number)}" maxlength="4" ${canCustom ? '' : 'disabled'}
               style="width: 52px; background:#0b0d14; color:#ddd; border:1px solid #444; padding: 3px;"></label>
-            <label style="font-size: 11px; color:#aaa;">Crew name <input data-paint="crew" value="${paint.crew}" maxlength="24" placeholder="e.g. Night Owls" ${canCustom ? '' : 'disabled'}
+            <label style="font-size: 11px; color:#aaa;">Crew name <input data-paint="crew" value="${escapeHtml(paint.crew)}" maxlength="24" placeholder="e.g. Night Owls" ${canCustom ? '' : 'disabled'}
               style="width: 150px; background:#0b0d14; color:#ddd; border:1px solid #444; padding: 3px;"></label>
             <button data-paint-use ${canCustom ? '' : 'disabled'} style="font-size: 11px; padding: 5px 10px; border-radius: 4px; cursor: pointer;
               background: ${current.id === 'custom' ? '#ffaa00' : 'rgba(255,170,0,0.15)'}; color: ${current.id === 'custom' ? '#000' : '#ffcc77'}; border: 1px solid #ffaa00;">

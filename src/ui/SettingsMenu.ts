@@ -11,7 +11,7 @@
  * colour-blind palette have their own storage, so Game passes in hooks for those.
  */
 
-import { exportSave, importSave } from '../core/storage';
+import { exportSave, importSave, escapeHtml } from '../core/storage';
 import { REBINDABLE, KEYMAP_PRESETS, keyLabel, boundKey } from '../core/keymap';
 import { getSettings, updateSettings, type Settings } from '../core/settings';
 import { DEFECT_KINDS } from '../game/defects';
@@ -98,7 +98,7 @@ export class SettingsMenu {
     const row = (label: string, control: string, hint = '') => `
       <div style="display:flex; align-items:center; gap: 12px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.08);">
         <div style="flex:1; font-size: 13px;">${label}${hint ? `<div style="font-size:12px; color:#9aa2c0;">${hint}</div>` : ''}</div>${control}</div>`;
-    const slider = (key: keyof Settings) => `<input type="range" min="0" max="1" step="0.05" value="${s[key]}" data-slider="${key}" style="width: 160px; accent-color: #ffb21e;">`;
+    const slider = (key: keyof Settings) => `<input type="range" min="0" max="1" step="0.05" value="${escapeHtml(s[key])}" data-slider="${key}" style="width: 160px; accent-color: #ffb21e;">`;
     const toggle = (key: keyof Settings) => `<button data-toggle="${key}" style="${BUTTON} min-width: 64px;">${s[key] ? 'ON' : 'OFF'}</button>`;
     const choice = (key: keyof Settings, options: Array<[string | number, string]>) =>
       `<select data-choice="${key}" style="${BUTTON}">${options.map(([v, l]) =>
@@ -111,7 +111,7 @@ export class SettingsMenu {
       ${row('Ambience', slider('ambienceVolume'), 'Birds, wind, rain, crossing bells')}
       ${row('Music', slider('musicVolume'), 'Builds as your combo grows')}
       ${section('GRAPHICS')}
-      ${row('Quality', `<button data-quality style="${BUTTON} min-width: 90px;">${this.hooks.getQuality().toUpperCase()}</button>`, 'Lower settings help slower computers (key G)')}
+      ${row('Quality', `<button data-quality style="${BUTTON} min-width: 90px;">${escapeHtml(this.hooks.getQuality().toUpperCase())}</button>`, 'Lower settings help slower computers (key G)')}
       ${section('ACCESSIBILITY')}
       ${row('Colour-blind palette', `<button data-colorblind style="${BUTTON} min-width: 64px;">${this.hooks.getColorblind() ? 'ON' : 'OFF'}</button>`, 'Key C')}
       ${row('Reduced motion', toggle('reducedMotion'), 'Less camera shake, no freeze-frame on success')}
@@ -178,7 +178,7 @@ export class SettingsMenu {
   private renderControls(): void {
     const km = getSettings().keymap;
     // The key the player has bound right now (rebinding changes this list too)
-    const k = (action: string) => keyLabel(boundKey(km, action));
+    const k = (action: string) => escapeHtml(keyLabel(boundKey(km, action)));
     const rows: Array<[string, string, string]> = [
       ['Grind (stones down)', k(' '), '(A)'],
       ['Drive forward / back', `${k('w')} / ${k('s')}`, 'RT / LT'],
@@ -213,9 +213,9 @@ export class SettingsMenu {
       <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px 14px; margin-bottom: 8px; font-size: 12px;">
         ${REBINDABLE.map((r) => `<div style="display:flex; justify-content: space-between; align-items: center;">
           <span>${r.label}</span>
-          <button data-bind="${r.action === ' ' ? 'space' : r.action}" style="min-width: 64px; font-family: var(--ui-mono, monospace); font-size: 11px;
+          <button data-bind="${r.action === ' ' ? 'space' : escapeHtml(r.action)}" style="min-width: 64px; font-family: var(--ui-mono, monospace); font-size: 11px;
             background: ${km[r.action] ? 'rgba(232,160,32,0.25)' : 'rgba(255,255,255,0.08)'}; color: #ffcc55; border: 1px solid #555;
-            border-radius: 3px; padding: 2px 6px; cursor: pointer;">${keyLabel(boundKey(km, r.action))}</button></div>`).join('')}
+            border-radius: 3px; padding: 2px 6px; cursor: pointer;">${escapeHtml(keyLabel(boundKey(km, r.action)))}</button></div>`).join('')}
       </div>
       <div style="display:flex; gap: 8px; margin-bottom: 14px;">
         ${Object.entries(KEYMAP_PRESETS).map(([id, p]) => `<button data-preset="${id}" style="font-size: 11px; background: rgba(255,255,255,0.08);

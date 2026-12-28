@@ -15,7 +15,7 @@
 
 import { nextGoal } from './engage';
 import { loadCustomPaint, EVENTS, loadEventRewards } from './loop';
-import { loadJSON, saveJSON } from '../core/storage';
+import { loadJSON, saveJSON, sanitizeBoardEntry, sanitizeGrades, sanitizeStatsData } from '../core/storage';
 import type { Grade } from './scoring';
 import { loadRecords } from './progress';
 import { totalBestStars } from './career';
@@ -45,7 +45,7 @@ export const MEDAL_ICON: Record<Exclude<Medal, null>, string> = { gold: '🥇', 
 
 const GRADES_KEY = 'grades-v1';
 export function loadGrades(): Record<string, { grade: Grade; medal: Medal }> {
-  return loadJSON(GRADES_KEY, {});
+  return sanitizeGrades(loadJSON<unknown>(GRADES_KEY, {}));
 }
 /** Remember a run's grade and medal if they beat the saved ones; returns the new bests */
 export function recordGradeAndMedal(jobId: string, grade: Grade, medal: Medal): { grade: Grade; medal: Medal } {
@@ -145,7 +145,15 @@ const BOARD_KEY = 'leaderboards-v1';
 const BOARD_SIZE = 10;
 
 export function loadBoard(jobId: string): BoardEntry[] {
-  return loadJSON<Record<string, BoardEntry[]>>(BOARD_KEY, {})[jobId] ?? [];
+  const all = loadJSON<Record<string, unknown>>(BOARD_KEY, {});
+  const raw = all && typeof all === 'object' && Object.prototype.hasOwnProperty.call(all, jobId) ? all[jobId] : null;
+  if (!Array.isArray(raw)) return [];
+  const out: BoardEntry[] = [];
+  for (const item of raw.slice(0, BOARD_SIZE)) {
+    const clean = sanitizeBoardEntry(item);
+    if (clean) out.push(clean);
+  }
+  return out;
 }
 /** Position (0-based) a score would take, or -1 if it doesn't make the top 10 */
 export function boardRank(jobId: string, score: number): number {
@@ -156,10 +164,11 @@ export function boardRank(jobId: string, score: number): number {
 }
 export function addBoardEntry(jobId: string, entry: BoardEntry): number {
   const all = loadJSON<Record<string, BoardEntry[]>>(BOARD_KEY, {});
-  const board = [...(all[jobId] ?? []), entry].sort((a, b) => b.score - a.score).slice(0, BOARD_SIZE);
+  const cleanEntry = sanitizeBoardEntry(entry) ?? entry;
+  const board = [...loadBoard(jobId), cleanEntry].sort((a, b) => b.score - a.score).slice(0, BOARD_SIZE);
   all[jobId] = board;
   saveJSON(BOARD_KEY, all);
-  return board.indexOf(entry);
+  return board.indexOf(cleanEntry);
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +199,9 @@ export function newStats(): CareerStats {
   return { jobs: 0, sections: 0, perfects: 0, metalMm: 0, feetRestored: 0, bestCombo: 0, sGrades: 0, overgrinds: 0,
     dailies: 0, randoms: 0, dailyStreak: 0, lastDaily: '', totalEarned: 0, nightJobs: 0, snowJobs: 0 };
 }
-export function loadStats(): CareerStats { return { ...newStats(), ...loadJSON<Partial<CareerStats>>(STATS_KEY, {}) }; }
+export function loadStats(): CareerStats {
+  return { ...newStats(), ...(sanitizeStatsData(loadJSON<unknown>(STATS_KEY, {})) as Partial<CareerStats>) };
+}
 export function saveStats(s: CareerStats): void { saveJSON(STATS_KEY, s); }
 
 /** Daily streak: +1 if yesterday's daily was done, else back to 1 (same day: unchanged) */
