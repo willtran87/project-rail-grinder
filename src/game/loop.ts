@@ -13,7 +13,7 @@
  *   CUSTOM PAINT     your own colours, number and crew name
  */
 
-import { loadJSON, saveJSON } from '../core/storage';
+import { loadJSON, saveJSON, sanitizeCustomPaint } from '../core/storage';
 import type { Region } from '../types/rail';
 import type { ModifierId } from './engage';
 
@@ -208,13 +208,8 @@ export function saveLadder(l: Ladder): void { saveJSON(LADDER_KEY, l); }
 export interface CustomPaint { body: string; trim: string; number: string; crew: string }
 const PAINT_KEY = 'custom-paint-v1';
 export function loadCustomPaint(): CustomPaint {
-  return { body: '#2a6fb0', trim: '#e8c020', number: '42', crew: '', ...loadJSON<Partial<CustomPaint>>(PAINT_KEY, {}) };
+  return sanitizeCustomPaint(loadJSON<unknown>(PAINT_KEY, {}));
 }
 export function saveCustomPaint(p: CustomPaint): void {
-  saveJSON(PAINT_KEY, {
-    body: /^#[0-9a-f]{6}$/i.test(p.body) ? p.body : '#2a6fb0',
-    trim: /^#[0-9a-f]{6}$/i.test(p.trim) ? p.trim : '#e8c020',
-    number: p.number.replace(/[^0-9A-Z]/gi, '').slice(0, 4) || '42',
-    crew: p.crew.replace(/[<>&"]/g, '').slice(0, 24),
-  });
+  saveJSON(PAINT_KEY, sanitizeCustomPaint(p));
 }

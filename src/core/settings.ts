@@ -7,7 +7,7 @@
  * (core/quality.ts, ui/palette.ts); the menu shows those too.
  */
 
-import { loadJSON, saveJSON } from './storage';
+import { loadJSON, saveJSON, sanitizeSettingsData, sanitizeKeymap } from './storage';
 
 export interface Settings {
   /** 0..1 overall volume */
@@ -74,9 +74,9 @@ const KEY = 'settings-v1';
  * the independent controls they learned.
  */
 function loadSettings(): Settings {
-  const saved = loadJSON<Partial<Settings> | null>(KEY, null);
-  if (!saved) return { ...DEFAULT_SETTINGS };
-  return { ...DEFAULT_SETTINGS, linkedStones: false, ...saved };
+  const saved = loadJSON<unknown>(KEY, null);
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return { ...DEFAULT_SETTINGS };
+  return { ...DEFAULT_SETTINGS, linkedStones: false, ...(sanitizeSettingsData(saved) as Partial<Settings>) };
 }
 
 let current: Settings = loadSettings();
@@ -88,7 +88,8 @@ export function getSettings(): Readonly<Settings> {
 
 /** Change some settings, save them, and tell everyone who listens */
 export function updateSettings(patch: Partial<Settings>): void {
-  current = { ...current, ...patch };
+  const cleanPatch = patch.keymap ? { ...patch, keymap: sanitizeKeymap(patch.keymap) } : patch;
+  current = { ...current, ...(sanitizeSettingsData(cleanPatch) as Partial<Settings>) };
   saveJSON(KEY, current);
   for (const l of listeners) l(current);
 }
